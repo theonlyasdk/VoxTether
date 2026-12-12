@@ -1,0 +1,10 @@
+<resources>
+    <color name="window_background">#F2F8F5</color>
+    <bool name="dark_status_bar_icons">true</bool>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">@bool/dark_status_bar_icons</item>
+    </style>
+</resources>

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+  <title>VoxTether</title>
+</head>
+<body>
+  <!-- Lucide Static 1.91.0, bundled symbols. See LICENSE-lucide.txt. -->
+  <svg aria-hidden="true" width="0" height="0" class="sprite" hidden>
+    <symbol id="wave-icon" viewBox="0 0 24 24"><path d="M2 10v3" />
+  <path d="M6 6v11" />
+  <path d="M10 3v18" />
+  <path d="M14 8v7" />
+  <path d="M18 5v13" />
+  <path d="M22 10v3" /></symbol>
+    <symbol id="record-icon" viewBox="0 0 24 24"><path d="M4 6.835V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-.343" />
+  <path d="M14 2v5a1 1 0 0 0 1 1h5" />
+  <path d="M2 19a2 2 0 0 1 4 0v1a2 2 0 0 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 0 1-4 0v-1a2 2 0 0 1 4 0" /></symbol>
+    <symbol id="settings-icon" viewBox="0 0 24 24"><path d="M10 5H3" />
+  <path d="M12 19H3" />
+  <path d="M14 3v4" />
+  <path d="M16 17v4" />
+  <path d="M21 12h-9" />
+  <path d="M21 19h-5" />
+  <path d="M21 5h-7" />
+  <path d="M8 10v4" />
+  <path d="M8 12H3" /></symbol>
+    <symbol id="wifi-icon" viewBox="0 0 24 24"><path d="M12 20h.01" />
+  <path d="M2 8.82a15 15 0 0 1 20 0" />
+  <path d="M5 12.859a10 10 0 0 1 14 0" />
+  <path d="M8.5 16.429a5 5 0 0 1 7 0" /></symbol>
+    <symbol id="usb-icon" viewBox="0 0 24 24"><circle cx="10" cy="7" r="1" />
+  <circle cx="4" cy="20" r="1" />
+  <path d="M4.7 19.3 19 5" />
+  <path d="m21 3-3 1 2 2Z" />
+  <path d="M9.26 7.68 5 12l2 5" />
+  <path d="m10 14 5 2 3.5-3.5" />
+  <path d="m18 12 1-1 1 1-1 1Z" /></symbol>
+    <symbol id="link-icon" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2" />
+  <path d="M15 7h2a5 5 0 1 1 0 10h-2" />
+  <line x1="8" x2="16" y1="12" y2="12" /></symbol>
+    <symbol id="unlink-icon" viewBox="0 0 24 24"><path d="M15 7h2a5 5 0 0 1 0 10h-2m-6 0H7A5 5 0 0 1 7 7h2" /></symbol>
+    <symbol id="phone-icon" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2" ry="2" />
+  <path d="M12 18h.01" /></symbol>
+    <symbol id="mic-icon" viewBox="0 0 24 24"><path d="M12 19v3" />
+  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+  <rect x="9" y="2" width="6" height="13" rx="3" /></symbol>
+    <symbol id="muted-icon" viewBox="0 0 24 24"><path d="M12 19v3" />
+  <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+  <path d="M16.95 16.95A7 7 0 0 1 5 12v-2" />
+  <path d="M18.89 13.23A7 7 0 0 0 19 12v-2" />
+  <path d="m2 2 20 20" />
+  <path d="M9 9v3a3 3 0 0 0 5.12 2.12" /></symbol>
+    <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+  <path d="M21 3v5h-5" />
+  <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+  <path d="M8 16H3v5" /></symbol>
+    <symbol id="capture-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1" />
+  <circle cx="12" cy="12" r="10" /></symbol>
+    <symbol id="pause-icon" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1" />
+  <rect x="5" y="3" width="5" height="18" rx="1" /></symbol>
+    <symbol id="play-icon" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></symbol>
+    <symbol id="stop-icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" /></symbol>
+    <symbol id="marker-icon" viewBox="0 0 24 24"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></symbol>
+    <symbol id="save-icon" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
+  <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
+  <path d="M7 3v4a1 1 0 0 0 1 1h7" /></symbol>
+    <symbol id="replace-icon" viewBox="0 0 24 24"><path d="M14 4a1 1 0 0 1 1-1" />
+  <path d="M15 10a1 1 0 0 1-1-1" />
+  <path d="M21 4a1 1 0 0 0-1-1" />
+  <path d="M21 9a1 1 0 0 1-1 1" />
+  <path d="m3 7 3 3 3-3" />
+  <path d="M6 10V5a2 2 0 0 1 2-2h2" />
+  <rect x="3" y="14" width="7" height="7" rx="1" /></symbol>
+    <symbol id="edit-icon" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+  <path d="m15 5 4 4" /></symbol>
+    <symbol id="folder-icon" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></symbol>
+    <symbol id="export-icon" viewBox="0 0 24 24"><path d="M12 15V3" />
+  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+  <path d="m7 10 5 5 5-5" /></symbol>
+    <symbol id="delete-icon" viewBox="0 0 24 24"><path d="M10 11v6" />
+  <path d="M14 11v6" />
+  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+  <path d="M3 6h18" />
+  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></symbol>
+    <symbol id="check-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
+    <symbol id="close-icon" viewBox="0 0 24 24"><path d="M18 6 6 18" />
+  <path d="m6 6 12 12" /></symbol>
+  </svg>
+  <header class="top">
+    <div class="brand"><svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg>VoxTether</div>
+    <nav aria-label="Main navigation">
+      <button data-page="connection" aria-current="page" aria-label="Connection"><svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg><span class="nav-label">Connection</span></button>
+      <button data-page="library" aria-label="Library"><svg class="icon" aria-hidden="true"><use href="#record-icon"/></svg><span class="nav-label">Library</span></button>
+      <button data-page="settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg><span class="nav-label">Settings</span></button>
+    </nav>
+      <aside class="phones stack">
+        <div class="segment">
+          <button type="button" id="wifi-tab" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#wifi-icon"/></svg>Wi-Fi</button>
+          <button type="button" id="usb-tab" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>USB</button>
+        </div>
+        <h2>Phones</h2>
+        <figure class="setup">
+          <img src="setup.png" alt="VoxTether connection instructions" width="114" height="114">
+          <figcaption>Scan for setup steps</figcaption>
+        </figure>
+        <div id="devices" class="devices"></div>
+        <div id="usb-help" class="form" hidden>
+          <p class="detail">Connect a data cable, enable USB tethering in Android settings, then start hosting in USB mode.</p>
+          <button id="usb-accessory" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>Set up USB accessory</button>
+        </div>
+        <form id="connect-form" class="form">
+          <label>Phone address<input id="address" placeholder="192.168.1.24:41873" spellcheck="false" required></label>
+          <label>Pairing code<input id="pair-code" type="password" placeholder="From the phone" autocomplete="off" spellcheck="false"></label>
+          <button id="link-button" class="primary"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>Connect</button>
+        </form>
+      </aside>
+  </header>
+  <main>
+    <p id="notice" class="error" role="status"></p>
+    <section id="page-connection" aria-label="Connection">
+      <div class="stack">
+        <section class="status-card">
+          <svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg>
+          <h1 id="status-title">Connect your phone</h1>
+          <p id="status-description" class="muted">Open VoxTether on your phone and start hosting.</p>
+          <span class="stream-status" id="status-label">Idle</span>
+          <p id="link-problem" class="error"></p>
+          <div class="actions">
+            <button id="mute-button"><svg class="icon" aria-hidden="true"><use href="#mic-icon"/></svg><span>Mute</span></button>
+            <button id="disconnect-button" disabled><svg class="icon" aria-hidden="true"><use href="#unlink-icon"/></svg>Disconnect</button>
+          </div>
+        </section>
+        <section class="card stack output">
+          <div class="row split"><h2><svg class="icon" aria-hidden="true"><use href="#mic-icon"/></svg> Virtual microphone</h2><button id="refresh-outputs" class="compact"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>Refresh</button></div>
+          <div class="form"><label><select aria-label="Output" id="outputs"><option value="">Automatic</option></select></label></div>
+          <p id="output-help" class="detail"></p>
+          <div class="actions"><label>Phone input<progress id="input-meter" class="meter" max="1" value="0"></progress></label>
+          <label>Processed output<progress id="output-meter" class="meter" max="1" value="0"></progress></label></div>
+          <div class="detail"><div id="format"></div><div id="device-format"></div><div id="health"></div></div>
+          <button id="driver-button"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg>Set up virtual microphone</button>
+        </section>
+        <section class="card">
+          <div class="row split"><h2><svg class="icon" aria-hidden="true"><use href="#capture-icon"/></svg> Recording</h2><span id="timer" class="record-time">0:00</span></div>
+          <div class="row wrap recording-controls">
+            <label class="row">Format <select id="container"><option value="wav">WAV</option><option id="flac" value="flac">FLAC</option></select></label>
+            <label class="row"><input type="checkbox" id="processed"> Record processed output</label>
+          </div>
+          <div class="actions recording-controls">
+            <button id="record-button" class="primary" disabled><svg class="icon" aria-hidden="true"><use href="#capture-icon"/></svg>Record</button>
+            <button id="pause-button" disabled><svg class="icon" aria-hidden="true"><use href="#pause-icon"/></svg><span>Pause</span></button>
+            <button id="stop-button" disabled><svg class="icon" aria-hidden="true"><use href="#stop-icon"/></svg>Stop</button>
+            <button id="marker-button" disabled><svg class="icon" aria-hidden="true"><use href="#marker-icon"/></svg>Add marker</button>
+          </div>
+          <p id="record-problem" class="error"></p>
+        </section>
+      </div>
+    </section>
+    <section id="page-library" class="grid" aria-label="Recording library" hidden>
+      <aside class="card">
+        <div class="row split"><h2>Recordings</h2><button id="refresh-library" class="compact"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>Refresh</button></div>
+        <div id="takes" class="take-list"></div><p id="library-empty" class="detail">Your saved recordings will appear here.</p>
+      </aside>
+      <article id="take-details" class="card playback" hidden>
+        <h1 id="take-name">Recording</h1>
+        <p id="take-format" class="muted"></p>
+        <canvas id="wave" class="waveform" aria-label="Recording waveform with markers"></canvas>
+        <audio id="player" controls preload="metadata"></audio>
+        <div id="take-markers" class="markers"></div>
+        <div class="form">
+          <h3>Trim</h3>
+          <div class="row trim">
+            <label>Start (s)<input id="trim-start" type="number" min="0" step="any"></label>
+            <label>End (s)<input id="trim-end" type="number" min="0" step="any"></label>
+          </div>
+          <div class="actions">
+            <button id="save-trim" class="primary"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg>Save as new take</button>
+            <button id="replace-trim" class="warning"><svg class="icon" aria-hidden="true"><use href="#replace-icon"/></svg>Replace original</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="rename-take"><svg class="icon" aria-hidden="true"><use href="#edit-icon"/></svg>Rename</button>
+          <button id="reveal-take"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg>Reveal in folder</button>
+          <button id="export-take"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg>Save as</button>
+          <button id="delete-take" class="warning"><svg class="icon" aria-hidden="true"><use href="#delete-icon"/></svg>Delete</button>
+        </div>
+      </article>
+    </section>
+    <section id="page-settings" class="settings stack" aria-label="Settings" hidden>
+      <h1>Settings</h1>
+      <section class="card stack">
+        <h2>Microphone output</h2>
+        <div class="form" id="audio-controls">
+          <label>Mode<select id="mode"><option value="live">Always live</option><option value="toggle">Mute toggle</option><option value="push_to_talk">Push-to-talk</option></select></label>
+          <label>Gain <span id="gain-value">0 dB</span><input id="gain_db" type="range" min="-24" max="24" value="0"></label>
+          <div class="setting-row"><h3>Noise gate</h3><label><input id="gate" type="checkbox"> Enable</label></div>
+          <label>Threshold (dB)<input id="threshold_db" type="number" min="-90" max="0" value="-45"></label>
+          <div class="row wrap trim">
+            <label>Attack (ms)<input id="attack_ms" type="number" min="1" max="1000" value="5"></label>
+            <label>Hold (ms)<input id="hold_ms" type="number" min="0" max="2000" value="80"></label>
+            <label>Release (ms)<input id="release_ms" type="number" min="1" max="3000" value="120"></label>
+          </div>
+          <div class="setting-row"><h3>Noise suppression</h3><label><input id="suppression" type="checkbox"> Enable</label></div>
+          <label>Suppression strength<input id="strength" type="range" min="0" max="1" step=".05" value=".6"></label>
+          <p id="dsp-status" class="detail"></p>
+        </div>
+      </section>
+      <section class="card stack">
+        <h2>Global shortcuts</h2>
+        <div class="form">
+          <label>Global mute<select id="key-mute"></select></label>
+          <label>Push-to-talk<select id="key-talk"></select></label>
+          <label>Add marker<select id="key-marker"></select></label>
+          <button id="save-hotkeys"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg>Save shortcuts</button>
+          <p id="shortcut-status" class="detail"></p>
+        </div>
+      </section>
+      <section class="card stack"><h2>Startup</h2><label class="row"><input id="autostart" type="checkbox"> Start VoxTether at login</label></section>
+      <section class="card stack"><h2>Paired phones</h2><div id="paired-list"></div></section>
+      <section class="card stack">
+        <h2>Credits</h2>
+        <div class="actions">
+          <button id="creator"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>theonlyasdk on GitHub</button>
+          <button id="source"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg>VoxTether source</button>
+        </div>
+      </section>
+    </section>
+  </main>
+  <dialog id="dialog">
+    <form method="dialog" class="form">
+      <h2 id="dialog-title"></h2><p id="dialog-copy" class="muted"></p>
+      <input id="dialog-input" aria-label="Label" maxlength="120">
+      <div class="actions">
+        <button value="cancel"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg>Cancel</button>
+        <button id="dialog-ok" value="ok" class="primary"><svg class="icon" aria-hidden="true"><use href="#check-icon"/></svg><span>Confirm</span></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

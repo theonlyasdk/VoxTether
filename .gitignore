@@ -1,0 +1,17 @@
+/.idea/
+.gradle/
+.gradle-user/
+.android-user/
+.kotlin/
+**/build/
+**/target/
+**/node_modules/
+desktop/ui/tokens.css
+desktop/ui/main.js
+desktop/ui/instrument_*.ttf
+desktop/ui/OFL.txt
+desktop/gen/schemas/
+desktop/resources/libusb-1.0.0.dylib
+android/local.properties
+*.jks
+/.verification/

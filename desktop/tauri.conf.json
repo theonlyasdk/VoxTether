@@ -1,0 +1,13 @@
+{
+  "$schema":"https://schema.tauri.app/config/2",
+  "productName":"VoxTether",
+  "version":"0.1.0",
+  "identifier":"com.asdk.voxtether",
+  "build":{"beforeBuildCommand":"node prepare-ui.mjs","beforeDevCommand":"node prepare-ui.mjs","frontendDist":"ui"},
+  "app":{
+    "withGlobalTauri":true,
+    "windows":[{"label":"main","create":false,"title":"VoxTether","width":940,"height":760,"minWidth":430,"minHeight":560}],
+    "security":{"csp":"default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self' asset: http://asset.localhost; connect-src ipc: http://ipc.localhost","assetProtocol":{"enable":true,"scope":[]}}
+  },
+  "bundle":{"active":true,"targets":"all","icon":["icons/icon.png","icons/icon.ico","icons/icon.icns"]}
+}

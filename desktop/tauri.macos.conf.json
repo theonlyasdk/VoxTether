@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/libusb-1.0.0.dylib": "libusb-1.0.0.dylib"
+    }
+  }
+}
