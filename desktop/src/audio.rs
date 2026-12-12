@@ -1,4 +1,7 @@
-use crate::{noise::Suppression, protocol::Format};
+use crate::{
+    protocol::Format,
+    voice::{Denoiser, Engine},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +47,7 @@ pub struct Settings {
     pub hold_ms: f32,
     pub release_ms: f32,
     pub suppression: bool,
+    pub engine: Engine,
     pub strength: f32,
 }
 
@@ -58,6 +62,7 @@ impl Default for Settings {
             hold_ms: 80.0,
             release_ms: 120.0,
             suppression: false,
+            engine: Engine::DeepFilter,
             strength: 0.6,
         }
     }
@@ -85,7 +90,7 @@ pub struct Processor {
     envelope: f32,
     hold: usize,
     initialized: bool,
-    suppressor: Option<Suppression>,
+    suppressor: Option<Denoiser>,
 }
 
 impl Processor {
@@ -105,10 +110,17 @@ impl Processor {
             self.initialized = true;
         }
         if settings.suppression && settings.strength > 0.0 {
-            let suppressor = self
+            if self
                 .suppressor
-                .get_or_insert_with(|| Suppression::new(format.rate, format.channels));
-            suppressor.apply(samples, settings.strength);
+                .as_ref()
+                .is_none_or(|d| d.engine != settings.engine)
+            {
+                self.suppressor =
+                    Some(Denoiser::new(settings.engine, format.rate, format.channels));
+            }
+            if let Some(denoiser) = &mut self.suppressor {
+                denoiser.apply(samples, format.channels, settings.strength);
+            }
         } else {
             self.suppressor = None;
         }
@@ -144,7 +156,11 @@ impl Processor {
     }
 
     pub fn added_ms(&self) -> u32 {
-        if self.suppressor.is_some() { 20 } else { 0 }
+        self.suppressor.as_ref().map_or(0, Denoiser::delay_ms)
+    }
+
+    pub fn denoiser(&self) -> &'static str {
+        self.suppressor.as_ref().map_or("", |d| d.description)
     }
 }
 

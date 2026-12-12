@@ -185,7 +185,7 @@
           <p id="output-help" class="detail"></p>
           <div class="actions"><label>Phone input<progress id="input-meter" class="meter" max="1" value="0"></progress></label>
           <label>Processed output<progress id="output-meter" class="meter" max="1" value="0"></progress></label></div>
-          <div class="detail"><div id="format"></div><div id="device-format"></div><div id="health"></div></div>
+          <div class="detail"><div id="format"></div><div id="device-format"></div><div id="health"></div><div id="processing"></div></div>
           <button id="driver-button"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg>Set up virtual microphone</button>
         </section>
         <section class="card">
@@ -252,9 +252,27 @@
             <label>Hold (ms)<input id="hold_ms" type="number" min="0" max="2000" value="80"></label>
             <label>Release (ms)<input id="release_ms" type="number" min="1" max="3000" value="120"></label>
           </div>
-          <label class="toggle">Noise suppression<input id="suppression" type="checkbox"></label>
-          <label>Suppression strength<span id="strength-value"></span><input id="strength" type="range" min="0" max="1" step=".05" value=".6"></label>
+        </div>
+      </section>
+      <section class="card stack">
+        <h2>Noise cancellation</h2>
+        <div class="form" id="noise-controls">
+          <label class="toggle">Reduce background noise<input id="suppression" type="checkbox"></label>
+          <label>Engine<select id="engine" aria-describedby="engine-help">
+            <option value="deep_filter">DeepFilterNet3 · AI</option>
+            <option value="rnnoise">RNNoise · Fast AI</option>
+            <option value="spectral">Spectral · Low CPU</option>
+          </select><small id="engine-help"></small></label>
+          <label>Strength<span id="strength-value"></span><input id="strength" type="range" min="0" max="1" step=".05" value=".6"></label>
           <p id="dsp-status" class="detail"></p>
+        </div>
+        <div id="gpu-option" hidden>
+          <details>
+            <summary>Use an NVIDIA RTX GPU</summary>
+            <p>Turn off VoxTether noise cancellation. In NVIDIA Broadcast, choose CABLE Output as the microphone and turn on Noise Removal. Select Microphone (NVIDIA Broadcast) in your calling app.</p>
+            <p>Broadcast runs separately. Its effects won’t appear in VoxTether recordings.</p>
+            <button id="broadcast" class="compact"><svg class="icon" aria-hidden="true"><use href="#external-link-icon"/></svg>Get NVIDIA Broadcast</button>
+          </details>
         </div>
       </section>
       <section class="card stack">

@@ -287,10 +287,23 @@ class HostService : Service() {
         wakeLock = lock
         lock.acquire()
         val probe = AtomicLong(-1L)
+        val styleReply = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val reader = thread(name = "voxtether-control", isDaemon = true) {
             try {
                 while (running && !socket.isClosed) {
                     val message = input.control()
+                    // Desktop echoes the selected style. A pending local edit wins
+                    // until acknowledged, including edits made while disconnected.
+                    val style = message.optString("visualization")
+                    if (style == "Bars" || style == "Dots" || style == "Ribbon") {
+                        val local = prefs.getString("visualization", "Bars")
+                        val pending = prefs.getBoolean("stylePending", false)
+                        if (pending && local != style) {
+                            styleReply.set(local)
+                        } else if (local != style || pending) {
+                            prefs.edit().putString("visualization", style).putBoolean("stylePending", false).apply()
+                        }
+                    }
                     probe.set(message.optLong("ping", -1L))
                     state.update { it.copy(pcStatus = message.optString("status").take(40),
                         rttMs = message.optInt("rtt_ms", -1).takeIf { value -> value in 0..5000 }) }
@@ -316,6 +329,8 @@ class HostService : Service() {
                 var frame = 0L
                 var peak = 0f
                 var waveFrames = 0
+                val peaks = FloatArray(52)
+                var head = 0
                 var lastStatus = 0L
                 var lastFormat = capture.info.toString()
                 while (running && !socket.isClosed) {
@@ -327,22 +342,26 @@ class HostService : Service() {
                     val now = SystemClock.elapsedRealtimeNanos()
                     // Bin by captured frames, independent of scheduler and network jitter.
                     waveFrames += count / capture.frameBytes
-                    if (waveform.subscriptionCount.value > 0) peak = maxOf(peak, capture.level(bytes, count))
+                    peak = maxOf(peak, capture.level(bytes, count))
                     if (waveFrames >= 3 * (capture.rate / 100)) {
+                        peaks[head] = peak
+                        head = (head + 1) % peaks.size
                         if (waveform.subscriptionCount.value > 0) {
-                            val history = waveform.value
-                            val next = FloatArray(history.size)
-                            history.copyInto(next, startIndex = 1)
-                            next[next.lastIndex] = peak
-                            waveform.value = next
-                        } else if (waveform.value.any { it != 0f }) {
-                            waveform.value = FloatArray(48)
+                            // Match estimated one-way transit plus half a desktop UI
+                            // refresh. Only the drawing is delayed, never the PCM.
+                            val estimatedMs = (state.value.rttMs ?: 0) / 2 + 15
+                            val lag = ((estimatedMs + 15) / 30).coerceIn(0, 4)
+                            waveform.value = FloatArray(48) { peaks[(head + 4 - lag + it) % peaks.size] }
                         }
                         peak = 0f
                         waveFrames = 0
                     }
                     val ping = probe.getAndSet(-1L)
-                    if (ping >= 0) output.control(JSONObject().put("pong", ping))
+                    if (ping >= 0) {
+                        val reply = JSONObject().put("pong", ping)
+                        styleReply.getAndSet(null)?.let { reply.put("visualization", it) }
+                        output.control(reply)
+                    }
                     if (now - lastStatus > 120_000_000L) {
                         lastStatus = now
                         val active = currentConfiguration(capture.record, manager)

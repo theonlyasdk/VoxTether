@@ -1,5 +1,13 @@
 # VoxTether verification
 
+## Speech filtering and visualization
+
+On Windows x64, a 48 kHz stereo test with seeded white noise at 75% strength measured 95th percentile processing times of 0.754 ms for DeepFilterNet3 and 0.288 ms for RNNoise per 10 ms block. Run `cargo test --locked speech_engines -- --nocapture` from `desktop/` to repeat the benchmark.
+
+In a separate 48 kHz mono synthetic speech sample with added hum and hiss, DeepFilterNet3 at 75% reduced pause noise by 12 dB. Signal-to-noise ratio increased from 18.45 to 20.97 dB after delay alignment. Results depend on voice and noise type.
+
+A Redmi Note 8 streamed 48 kHz stereo over Wi-Fi while switching engines. The playback counter reported one underrun during the session. Changing to Ribbon on desktop updated Android, and selecting Dots on Android updated desktop. Exact frame alignment was not measured.
+
 ## Windows and Redmi Note 8
 
 The Windows x64 desktop built and produced an NSIS debug installer. The Android debug APK built, installed, and ran on a Redmi Note 8 with Android API 37.

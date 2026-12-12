@@ -77,7 +77,7 @@ flowchart TD
     E --> F[Call or recording app]
 ```
 
-**Live audio.** The desktop buffers incoming samples to smooth out network timing changes. It resamples when the output device runs at a different rate or its clock drifts. Optional noise suppression adds 20 ms of processing delay.
+**Live audio.** The desktop buffers incoming samples to smooth out network timing changes. It resamples when the output device runs at a different rate or its clock drifts. The phone and desktop share the visualization style while connected. The phone estimates network delay to keep the two displays in step.
 
 **Recording.** Choose the original signal or the processed output. An original recording can capture your voice while the virtual microphone is muted. WAV supports integer and floating-point audio. FLAC supports integer audio. Markers are saved in a separate JSON file.
 
@@ -96,6 +96,23 @@ Each version 1 frame begins with a one-byte type and a big-endian 32-bit payload
 The apps show the stream format and, when available, the hardware format Android reports. Android may expose an entire microphone array as one input.
 
 </details>
+
+### Noise cancellation
+
+On desktop, open **Settings → Noise cancellation** and turn on **Reduce background noise**. Start at 60% and lower the strength if soft consonants sound dull. All three built-in options run locally on the CPU.
+
+| Engine | Best for | Added delay |
+| --- | --- | --- |
+| DeepFilterNet3 | Speech in noisy rooms | 30 ms |
+| RNNoise | Voice calls on slower computers | 10 ms |
+| Spectral | Steady background noise | 20 ms |
+
+AI requires 48 kHz mono or stereo. Audio passes through while the model loads. Other formats, model errors and sustained CPU overload switch to spectral filtering. Check the active engine in Settings.
+
+> [!NOTE]
+> Filtering can change speech. Leave **Record processed output** off to keep the original microphone signal in recordings.
+
+For RTX acceleration on Windows, turn off VoxTether filtering and use [NVIDIA Broadcast](https://www.nvidia.com/en-us/geforce/guides/broadcast-app-setup-guide/) with **CABLE Output** as its input. Enable Noise Removal and choose the Broadcast microphone in your call app. This runs separately and does not affect VoxTether recordings.
 
 ### App data
 
@@ -121,6 +138,8 @@ See [verification results](docs/verification.md) for the tested hardware, measur
 | Component | License |
 | --- | --- |
 | VoxTether | [GPL-3.0-only](LICENSE) |
+| DeepFilterNet3 and deep-filter-rt | [MIT](desktop/ui/LICENSE-DeepFilterNet.txt) · [Model attribution](desktop/ui/NOTICE-DeepFilterNet.txt) |
+| RNNoise via nnnoiseless | [BSD license](desktop/ui/LICENSE-RNNoise.txt) |
 | Spectral noise suppressor | Also available under [MIT](desktop/LICENSE-NOISE) |
 | Lucide icons | [ISC and Feather MIT notices](desktop/ui/LICENSE-lucide.txt) |
 | Instrument Sans and Instrument Serif | [SIL Open Font License](shared/OFL.txt) |

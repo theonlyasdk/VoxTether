@@ -134,6 +134,13 @@ class MainActivity : ComponentActivity() {
             var mode by remember { mutableStateOf(if (voxAccessory() != null) "USB" else prefs.getString("mode", "Wi-Fi") ?: "Wi-Fi") }
             var profile by remember { mutableStateOf(prefs.getString("profile", "Maximum")!!) }
             var visualization by remember { mutableStateOf(prefs.getString("visualization", "Bars")!!) }
+            DisposableEffect(prefs) {
+                val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { source, key ->
+                    if (key == "visualization") visualization = source.getString(key, "Bars")!!
+                }
+                prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
             var profileMenu by remember { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
             var keepScreen by remember { mutableStateOf(prefs.getBoolean("keep", false)) }
@@ -187,7 +194,7 @@ class MainActivity : ComponentActivity() {
                                 if (page == "Settings") {
                                     SettingsContent(prefs, state, keepScreen, { keepScreen = it }, open, armed, profile, visualization, {
                                         visualization = it
-                                        prefs.edit().putString("visualization", it).apply()
+                                        prefs.edit().putString("visualization", it).putBoolean("stylePending", true).apply()
                                     }) { profileMenu = true }
                                 } else if (page == "Connection help") {
                                     ConnectionGuide(if (armed) state.mode else mode, { openTethering() }, back)

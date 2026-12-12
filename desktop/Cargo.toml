@@ -29,6 +29,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 qrcode = { version = "0.14", default-features = false }
 ring = "0.17"
+deep-filter-rt = "0.2.0"
+ndarray = "0.17"
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 [dev-dependencies]
 rcgen = "0.14"
@@ -48,3 +51,23 @@ libc = "0.2"
 
 [profile.release]
 strip = true
+
+# Keep inference within the 10 ms audio budget in development builds.
+[profile.dev.package.deep-filter-rt]
+opt-level = 3
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+[profile.dev.package.nnnoiseless]
+opt-level = 3

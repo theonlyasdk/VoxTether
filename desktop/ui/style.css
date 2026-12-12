@@ -239,3 +239,11 @@ button.compact:hover, #policy button:hover, #paired-list button:hover, #driver-b
 }
 #library-empty .icon { width: 52px; height: 52px; stroke-width: 1.4; color: var(--accent); }
 @media (max-width: 800px) { #library-empty { min-height: max(210px, calc(100dvh - 256px)); } }
+
+#engine-help { grid-column: 1 / -1; color: var(--muted); font-size: 14px; font-weight: 400; }
+#dsp-status { margin: 9px 16px 0; font-variant-numeric: tabular-nums; }
+#processing { color: var(--accent); }
+#gpu-option details { background: var(--surface); border-radius: 18px; padding: 4px; }
+#gpu-option p { margin: 0 14px 10px; color: var(--muted); font-size: 14px; }
+#engine { width: 100%; }
+@media (max-width: 960px) { #noise-controls > label:has(select) { grid-template-columns: minmax(0, 1fr); } }

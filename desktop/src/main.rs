@@ -14,6 +14,7 @@ mod protocol;
 mod recording;
 mod session;
 mod shortcuts;
+mod voice;
 #[cfg(target_os = "linux")]
 mod wayland;
 
@@ -39,7 +40,9 @@ fn snapshot(app: State<App>) -> session::Snapshot {
 
 #[tauri::command]
 fn set_visualization(app: State<App>, style: session::Visualization) -> Reply<()> {
-    reply(app.persist(|prefs| prefs.visualization = style))
+    reply(app.persist(|prefs| prefs.visualization = style))?;
+    app.0.style_changed.notify_one();
+    Ok(())
 }
 
 #[tauri::command]
@@ -436,6 +439,7 @@ fn open_link(destination: String) -> Reply<()> {
         "creator" => "https://github.com/theonlyasdk",
         "source" => "https://github.com/theonlyasdk/VoxTether",
         "feedback" => "https://github.com/theonlyasdk/VoxTether/issues",
+        "broadcast" => "https://www.nvidia.com/en-us/geforce/broadcasting/broadcast-app/",
         "website" => "https://theonlyasdk.github.io/",
         _ => return Err("Unknown link".into()),
     };

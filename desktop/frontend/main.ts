@@ -2,7 +2,7 @@ import policies from "./policies.js";
 
 type Invoke = <T>(name: string, args?: object) => Promise<T>;
 type AudioSettings = { gain_db: number; mode: string; gate: boolean; threshold_db: number; attack_ms: number;
-  hold_ms: number; release_ms: number; suppression: boolean; strength: number; };
+  hold_ms: number; release_ms: number; suppression: boolean; engine: string; strength: number; };
 type Format = { rate: number; channels: number; sample: string; source: string; raw: boolean; route: string; profile: string;
   device_rate: number | null; device_channels: number | null; device_encoding: string | null; effects: string; };
 type Device = { name: string; address: string; usb: boolean; };
@@ -11,7 +11,7 @@ type Take = { id: string; name: string; created: number; size: number; format: F
   processed: boolean; markers: { frame: number; label: string }[]; };
 type Snapshot = { devices: Device[]; peers: Device[]; endpoints: Endpoint[]; selected_output: string | null; capture_name: string;
   status: { stage: string; name: string; usb: boolean; address: string; format: Format | null; input: number; output: number;
-    muted: boolean; problem: string; dsp_ms: number; jitter_ms: number; rtt_ms: number | null; };
+    muted: boolean; problem: string; dsp_ms: number; denoiser: string; compute_ms: number; jitter_ms: number; rtt_ms: number | null; };
   output_device: { format: string; buffer_ms: number; underruns: number; problem: string; };
   audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean; resume_usb: boolean; visualization: string; shortcut_problem: string;
   recording: [number, boolean] | null; saving: boolean; recording_problem: string;
@@ -132,7 +132,7 @@ function render(state: Snapshot) {
   const status = state.status;
   const streaming = status.stage === "Streaming";
   updateWaveform(streaming);
-  if (document.activeElement !== get("visualization")) get<HTMLSelectElement>("visualization").value = state.visualization;
+  if (value("visualization") !== state.visualization) get<HTMLSelectElement>("visualization").value = state.visualization;
   const idle = ["Idle", "Error"].includes(status.stage);
   get("qr-panel").hidden = wired || !idle;
   get("usb-status").hidden = !wired || !idle;
@@ -176,10 +176,20 @@ function render(state: Snapshot) {
   flac.disabled = format?.sample === "f32" || checked("processed");
   if (flac.disabled && value("container") === "flac") get<HTMLSelectElement>("container").value = "wav";
   write("record-problem", state.recording_problem);
-  write("dsp-status", status.dsp_ms ? `Added suppression delay: ${status.dsp_ms} ms` : "");
+  const processing = status.denoiser ? [status.denoiser, status.dsp_ms ? `${status.dsp_ms} ms delay` : "",
+    status.compute_ms > 0 ? `${status.compute_ms.toFixed(2)} ms processing per block` : ""].filter(Boolean).join(" · ") : "";
+  write("processing", processing);
+  write("dsp-status", processing || (state.audio.suppression && state.audio.strength ? "Ready for microphone input" : "Off · Original audio passes through this stage."));
+  const guidance: Record<string, string> = {
+    deep_filter: "For speech in noisy rooms. Runs locally on CPU with 30 ms delay.",
+    rnnoise: "For calls on slower computers. Runs locally on CPU with 10 ms delay.",
+    spectral: "For steady hum and fans. No AI model required. Adds 20 ms."
+  };
+  write("engine-help", (guidance[state.audio.engine] ?? "") + (state.audio.engine === "spectral" ? "" :
+    " AI needs 48 kHz mono or stereo. Other formats use spectral filtering.") + " Lower strength keeps more of the original sound.");
   write("shortcut-status", state.shortcut_problem);
   const next = JSON.stringify([state.audio, state.hotkeys, state.autostart, state.close_to_tray]);
-  if (next !== controlsKey && !get("audio-controls").contains(document.activeElement)) {
+  if (next !== controlsKey && !get("audio-controls").contains(document.activeElement) && !get("noise-controls").contains(document.activeElement)) {
     controlsKey = next;
     for (const [key, val] of Object.entries(state.audio)) {
       const node = get<HTMLInputElement>(key);
@@ -358,10 +368,12 @@ get("marker-button").onclick = () => void run(async () => {
   const label = await dialog("Add a marker", "The label is optional.", "Add marker", "", "marker");
   if (label !== null) await call("record_marker", { label });
 });
-get("audio-controls").onchange = () => void run(() => call("set_audio", { settings: {
+get("gpu-option").hidden = !navigator.userAgent.includes("Windows");
+bind("broadcast", "open_link", () => ({ destination: "broadcast" }));
+get("audio-controls").onchange = get("noise-controls").onchange = () => void run(() => call("set_audio", { settings: {
   gain_db: number("gain_db"), mode: value("mode"), gate: checked("gate"), threshold_db: number("threshold_db"),
   attack_ms: number("attack_ms"), hold_ms: number("hold_ms"), release_ms: number("release_ms"),
-  suppression: checked("suppression"), strength: number("strength")
+  suppression: checked("suppression"), engine: value("engine"), strength: number("strength")
 } }));
 function updateSliders() {
   for (const id of ["gain_db", "strength"]) {

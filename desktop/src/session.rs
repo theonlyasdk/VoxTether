@@ -48,7 +48,7 @@ impl Default for Preferences {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Visualization {
     Bars,
     Dots,
@@ -69,6 +69,8 @@ pub struct Status {
     pub muted: bool,
     pub problem: String,
     pub dsp_ms: u32,
+    pub compute_ms: f32,
+    pub denoiser: &'static str,
     pub jitter_ms: f64,
     pub rtt_ms: Option<u64>,
 }
@@ -87,6 +89,8 @@ impl Default for Status {
             muted: false,
             problem: String::new(),
             dsp_ms: 0,
+            compute_ms: 0.,
+            denoiser: "",
             jitter_ms: 0.0,
             rtt_ms: None,
         }
@@ -113,6 +117,7 @@ pub struct Inner {
     pub ptt_held: Mutex<bool>,
     pub invite: Mutex<Option<crate::pairing::Invite>>,
     pub auto_usb: Mutex<bool>,
+    pub style_changed: tokio::sync::Notify,
     pub cancel: watch::Sender<u64>,
 }
 
@@ -186,6 +191,7 @@ impl App {
             ptt_held: Mutex::default(),
             invite: Mutex::default(),
             auto_usb: Mutex::default(),
+            style_changed: tokio::sync::Notify::new(),
             cancel: watch::channel(0).0,
         }));
         let weak = Arc::downgrade(&app.0);
@@ -599,7 +605,10 @@ impl App {
         let clock = Instant::now();
         let status_updates = async {
             loop {
-                let mode = self.0.prefs.lock().unwrap().audio.mode;
+                let (mode, style) = {
+                    let prefs = self.0.prefs.lock().unwrap();
+                    (prefs.audio.mode, prefs.visualization)
+                };
                 let muted = self.muted(mode);
                 let recording = self
                     .0
@@ -619,10 +628,13 @@ impl App {
                 protocol::control(
                     &mut writer,
                     json!({"status":status, "ping": clock.elapsed().as_millis() as u64,
-                    "rtt_ms": rtt_ms}),
+                    "rtt_ms": rtt_ms, "visualization": style}),
                 )
                 .await?;
-                sleep(Duration::from_millis(500)).await;
+                tokio::select! {
+                    _ = sleep(Duration::from_millis(500)) => {},
+                    _ = self.0.style_changed.notified() => {},
+                }
             }
             #[allow(unreachable_code)]
             Ok(())
@@ -644,6 +656,14 @@ impl App {
                 match next {
                     Frame::Control(value) => {
                         if let Some(ping) = value.get("pong").and_then(serde_json::Value::as_u64) {
+                            if let Some(style) = value.get("visualization").and_then(|v| {
+                                serde_json::from_value::<Visualization>(v.clone()).ok()
+                            }) {
+                                if self.0.prefs.lock().unwrap().visualization != style {
+                                    self.persist(|prefs| prefs.visualization = style)?;
+                                    self.0.style_changed.notify_one();
+                                }
+                            }
                             self.0.status.lock().unwrap().rtt_ms =
                                 (clock.elapsed().as_millis() as u64).checked_sub(ping);
                             continue;
@@ -708,15 +728,19 @@ impl App {
                             jitter_ms = jitter_ms * 0.94 + difference.abs() * 0.06;
                         }
                         previous = Some((phone_time_ns, now));
-                        let prefs = self.0.prefs.lock().unwrap().clone();
-                        let settings = &prefs.audio;
+                        let (settings, selected_output) = {
+                            let prefs = self.0.prefs.lock().unwrap();
+                            (prefs.audio.clone(), prefs.output.clone())
+                        };
                         let mut samples: Vec<_> = pcm
                             .chunks_exact(format.sample.bytes())
                             .map(|sample| format.sample.unpack(sample))
                             .collect();
                         let input_peak = audio::peak(&samples);
                         let muted = self.muted(settings.mode);
-                        processor.process(&mut samples, format, settings, muted);
+                        let compute_start = Instant::now();
+                        processor.process(&mut samples, format, &settings, muted);
+                        let compute_ms = compute_start.elapsed().as_secs_f32() * 1000.;
                         let output_peak = audio::peak(&samples);
                         {
                             let mut writer = self.0.recording.lock().unwrap();
@@ -744,7 +768,7 @@ impl App {
                         let endpoints = self.0.endpoints.lock().unwrap();
                         let output = endpoints
                             .iter()
-                            .find(|endpoint| Some(&endpoint.id) == prefs.output.as_ref())
+                            .find(|endpoint| Some(&endpoint.id) == selected_output.as_ref())
                             .or_else(|| endpoints.first());
                         if let Some(output) = output {
                             if current_output != output.id {
@@ -780,7 +804,9 @@ impl App {
                         status.output = output_peak;
                         status.muted = muted;
                         status.jitter_ms = jitter_ms;
+                        status.compute_ms += 0.08 * (compute_ms - status.compute_ms);
                         status.dsp_ms = processor.added_ms();
+                        status.denoiser = processor.denoiser();
                     }
                 }
             }
