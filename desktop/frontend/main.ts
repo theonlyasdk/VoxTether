@@ -1,3 +1,5 @@
+import policies from "./policies.js";
+
 type Invoke = <T>(name: string, args?: object) => Promise<T>;
 type AudioSettings = { gain_db: number; mode: string; gate: boolean; threshold_db: number; attack_ms: number;
   hold_ms: number; release_ms: number; suppression: boolean; strength: number; };
@@ -292,8 +294,27 @@ get("connect-form").onsubmit = (event) => {
 };
 get("address").oninput = () => { selectedName = ""; };
 get("processed").onchange = () => { if (cache) render(cache); };
-bind("creator", "open_github", () => ({ project: false }));
-bind("source", "open_github", () => ({ project: true }));
+for (const destination of ["creator", "source", "feedback", "website"]) {
+  bind(destination, "open_link", () => ({ destination }));
+}
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-policy]")) {
+  button.onclick = () => {
+    const title = button.dataset.policy!;
+    const modal = get<HTMLDialogElement>("policy");
+    write("policy-title", title);
+    const body = get("policy-body");
+    body.replaceChildren();
+    for (const [heading, text] of policies[title]) {
+      const section = document.createElement("h3");
+      section.textContent = heading;
+      const paragraph = document.createElement("p");
+      paragraph.textContent = text;
+      body.append(section, paragraph);
+    }
+    modal.showModal();
+    body.scrollTop = 0;
+  };
+}
 bind("disconnect-button", "disconnect");
 bind("mute-button", "mute");
 bind("driver-button", "audio_setup");

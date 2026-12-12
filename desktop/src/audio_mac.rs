@@ -134,7 +134,7 @@ fn get<T: Copy>(device: u32, selector: &[u8; 4], default: T) -> Result<T> {
 }
 
 fn string(device: u32, selector: &[u8; 4]) -> Result<String> {
-    let value = get(device, selector, ptr::null())?;
+    let value: Reference = get(device, selector, ptr::null())?;
     ensure!(!value.is_null(), "Empty Core Audio device identity");
     let mut buffer = [0i8; 768];
     let ok = unsafe { CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) };

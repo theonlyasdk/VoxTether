@@ -2,12 +2,33 @@
 
 VoxTether streams an Android microphone over a local network or USB to a desktop virtual microphone. The desktop can also record the original PCM stream to WAV or FLAC with pause, markers, recovery, playback, and trim.
 
-Created by [theonlyasdk](https://github.com/theonlyasdk). Desktop icons are bundled from [Lucide](https://lucide.dev/) under the [included license](desktop/ui/LICENSE-lucide.txt).
-
 ## Build and run
 
-- **Android** — Open `android/` in Android Studio with the Android 37 SDK installed. Run the app on Android 10 or newer, or run `./gradlew :app:assembleDebug` from that directory. On Windows use `gradlew.bat`.
-- **Desktop** — Install a current Rust toolchain, Node 24 or newer, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On macOS, install libusb before packaging. On Linux, use a PipeWire session with PulseAudio compatibility and install `pactl` and `pacat`. From `desktop/`, run `node prepare-ui.mjs` and `cargo run --locked`. Run `cargo test --locked` from that directory for the automated tests. With the Tauri CLI installed, `cargo tauri build` builds a desktop bundle. The Windows installer used for local testing was built with `cargo tauri build --debug --bundles nsis`.
+### Android
+
+1. Open `android/` in Android Studio and install Android SDK 37.
+2. Select a device running Android 10 or later and click **Run**.
+
+> [!NOTE]
+> To build a debug APK from the `android/` directory, run `./gradlew :app:assembleDebug`. On Windows, run `.\gradlew.bat :app:assembleDebug`.
+
+### Desktop
+
+Install Rust, Node.js 24 or later, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
+
+> [!NOTE]
+> **macOS** needs `libusb` for packaging.
+>
+> **Linux** needs PipeWire with PulseAudio compatibility, `pactl`, and `pacat`.
+
+```sh
+cd desktop
+node prepare-ui.mjs
+cargo run --locked
+```
+
+> [!NOTE]
+> Run `cargo test --locked` to test the desktop app. With the Tauri CLI installed, use `cargo tauri build` to package it. For a Windows debug installer, use `cargo tauri build --debug --bundles nsis`.
 
 ## Connect and choose the microphone
 
@@ -25,11 +46,45 @@ Global shortcuts default to **F8** for mute, **F9** for push-to-talk, and **F10*
 
 ## How it works
 
-The phone advertises on Wi-Fi using mDNS and hosts a TLS 1.3 connection on TCP port 41873. USB tethering uses the same protocol on the wired interface. The macOS accessory path relays the encrypted byte stream over USB bulk endpoints. The pairing code binds the desktop to the phone’s certificate and includes a single-use secret. First pairing requires approval on the phone. Each paired desktop receives a revocable credential.
+![An Android phone sending a microphone signal to a laptop](android/app/src/main/res/drawable-nodpi/connection_guide.png)
 
-Version 1 frames contain a one-byte type and a big-endian 32-bit payload length. Control frames carry JSON for authentication, stream format, heartbeat, and desktop status. Audio frames carry big-endian 64-bit sample positions and phone timestamps followed by unchanged little-endian PCM. Both clients show the client format and Android’s reported device format when available. Android may expose named routes while keeping individual capsules inside an array under system control.
+### Connecting the devices
 
-Untouched recording branches off before the desktop audio processor. The live output uses adaptive buffered playout and resamples when the output clock or format requires it. The optional gate and MIT-licensed spectral noise suppression run locally. Enabling suppression adds 20 ms before virtual-microphone playback. Floating-point takes use WAV. Integer takes also support FLAC, with markers in a JSON sidecar. Recording journals checkpoint about once a second. VoxTether recovers the last durable checkpoint, inserts marked silence for transport gaps, and starts a new part if the stream changes sample layout.
+1. **Discovery.** On Wi-Fi, the phone announces itself using mDNS. You can also enter its address manually. USB tethering carries the same traffic over a cable.
+2. **Pairing.** The code lets the desktop verify the phone’s certificate and prove it has the single-use secret. Approving the desktop gives it a credential you can revoke in Settings.
+3. **Streaming.** The phone sends uncompressed audio samples (PCM) over TLS 1.3 on TCP port `41873`. On compatible Macs, USB accessory mode carries the encrypted stream over USB bulk endpoints.
+
+### Where the audio goes
+
+```mermaid
+flowchart TD
+    A[Android microphone] -->|Encrypted PCM| B[Desktop receiver]
+    B -->|Original audio| C[Local recording]
+    B --> D[Gain, gate and noise suppression]
+    D -->|Processed audio| C
+    D --> E[Virtual microphone]
+    E --> F[Call or recording app]
+```
+
+**Live audio.** The desktop buffers incoming samples to smooth out network timing changes. It resamples when the output device runs at a different rate or its clock drifts. Optional noise suppression adds 20 ms of processing delay.
+
+**Recording.** Choose the original signal or the processed output. An original recording can capture your voice while the virtual microphone is muted. WAV supports integer and floating-point audio. FLAC supports integer audio. Markers are saved in a separate JSON file.
+
+**Recovery.** The recorder saves a checkpoint about once a second. After an interruption it can recover the last saved checkpoint. It marks gaps with silence and starts a new file if the sample layout changes.
+
+<details>
+<summary>Protocol details for developers</summary>
+
+Each version 1 frame begins with a one-byte type and a big-endian 32-bit payload length.
+
+| Frame | Payload |
+| --- | --- |
+| Control | JSON for authentication, format negotiation, heartbeat and desktop status |
+| Audio | Big-endian 64-bit sample position and 64-bit phone timestamp, followed by little-endian PCM |
+
+The apps show the stream format and, when available, the hardware format Android reports. Android may expose an entire microphone array as one input.
+
+</details>
 
 ### App data
 
@@ -43,6 +98,21 @@ Recordings are under `Recordings`. Export writes to the location you choose. Vox
 
 See [verification results](docs/verification.md) for the tested hardware, measurements, and outstanding release checks. Driver information is available from [VB-Audio](https://vb-audio.com/Cable/), [BlackHole](https://github.com/ExistentialAudio/BlackHole), and [PipeWire](https://docs.pipewire.org/devel/page_module_loopback.html).
 
+## Credits
+
+- Created by [theonlyasdk](https://github.com/theonlyasdk).
+- Desktop icons by [Lucide](https://lucide.dev/).
+- Typography by Instrument, using Instrument Sans and Instrument Serif.
+
 ## License
 
-VoxTether is GPL-3.0-only. The spectral suppressor is also available under [MIT](desktop/LICENSE-NOISE). Instrument Sans and Instrument Serif are bundled under the [SIL Open Font License](shared/OFL.txt). macOS builds use [libusb](https://github.com/libusb/libusb) as a separate LGPL-2.1-or-later shared library. Use the upstream driver installers for Windows and macOS. Before distributing a macOS bundle, include the libusb notices and corresponding library source for the version packaged and sign and notarize the app.
+| Component | License |
+| --- | --- |
+| VoxTether | [GPL-3.0-only](LICENSE) |
+| Spectral noise suppressor | Also available under [MIT](desktop/LICENSE-NOISE) |
+| Lucide icons | [ISC and Feather MIT notices](desktop/ui/LICENSE-lucide.txt) |
+| Instrument Sans and Instrument Serif | [SIL Open Font License](shared/OFL.txt) |
+| [libusb](https://github.com/libusb/libusb) on macOS | LGPL-2.1-or-later, loaded as a separate shared library |
+
+> [!NOTE]
+> Use the upstream driver installers on Windows and macOS. For macOS distribution, include the libusb notices and corresponding source for the bundled version, then sign and notarize the app.

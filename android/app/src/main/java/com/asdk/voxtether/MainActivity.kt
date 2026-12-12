@@ -19,6 +19,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -161,13 +163,7 @@ class MainActivity : ComponentActivity() {
                             } else if (page == "Connection help") {
                                 ConnectionGuide(if (armed) state.mode else mode, { openTethering() }, back)
                             } else if (page.isNotEmpty()) {
-                                val description = when (page) {
-                                    "Privacy Policy" -> "Audio streams only to an approved desktop over an encrypted connection. VoxTether stores preferences and pairing credentials on this phone. Recordings are stored on your computer. VoxTether has no accounts, analytics or cloud storage."
-                                    "Terms of Service" -> "VoxTether is free software under GPL-3.0. Use it with permission from anyone whose audio you capture."
-                                    else -> page
-                                }
-                                Text(description, Modifier.verticalScroll(rememberScrollState()).padding(top = 12.dp),
-                                    style = typography.bodyLarge)
+                                PolicyContent(page)
                             } else {
                                 val selected = if (armed) state.mode else mode
                                 if (menu && !armed) {
@@ -179,7 +175,7 @@ class MainActivity : ComponentActivity() {
                                         menu = false
                                     }
                                 }
-                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 28.dp),
+                                Column(Modifier.weight(1f).fillMaxWidth().pageScroll().padding(vertical = 28.dp),
                                     verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                                     if (state.stage == "Searching") CircularProgressIndicator(Modifier.size(27.dp),
                                         color = scheme.secondary, strokeWidth = 2.dp)
@@ -373,7 +369,7 @@ private fun SettingsContent(
     var micMenu by remember { mutableStateOf(false) }
     var mono by remember { mutableStateOf(prefs.getBoolean("mono", false)) }
     var forget by remember { mutableStateOf(false) }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    Column(Modifier.pageScroll().padding(bottom = 24.dp)) {
         Section("Audio quality") {
             SettingsRow(Icons.Outlined.GraphicEq, "Quality profile",
                 if (armed) "$profile · Next connection" else profile, showQuality) {
@@ -408,15 +404,18 @@ private fun SettingsContent(
                     thumbContent = { Icon(if (mono) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
         }
-        fun github(path: String) {
-            val url = android.net.Uri.parse("https://github.com/theonlyasdk$path")
-            context.startActivity(Intent(Intent.ACTION_VIEW, url))
+        fun openLink(address: String) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(address)))
+            } catch (_: android.content.ActivityNotFoundException) {
+                android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
         Section("Credits") {
-            SettingsRow(Icons.Outlined.PersonOutline, "theonlyasdk", "Creator · GitHub", { github("") }) {
+            SettingsRow(Icons.Outlined.PersonOutline, "theonlyasdk", "Creator · GitHub", { openLink("https://github.com/theonlyasdk") }) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
             }
-            SettingsRow(Icons.Outlined.Code, "Source code", "theonlyasdk/VoxTether", { github("/VoxTether") }) {
+            SettingsRow(Icons.Outlined.Code, "Source code", "theonlyasdk/VoxTether", { openLink("https://github.com/theonlyasdk/VoxTether") }) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
             }
         }
@@ -427,7 +426,11 @@ private fun SettingsContent(
                     Icon(Icons.Outlined.ChevronRight, null)
                 }
             }
-            SettingsRow(Icons.Outlined.Forum, "Feedback", null, { github("/VoxTether/issues") }) {
+            SettingsRow(Icons.Outlined.Forum, "Feedback", null, { openLink("https://github.com/theonlyasdk/VoxTether/issues") }) {
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
+            }
+            SettingsRow(Icons.Outlined.Language, "Website", "theonlyasdk.github.io",
+                { openLink("https://theonlyasdk.github.io/") }) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
             }
             SettingsRow(Icons.Outlined.LinkOff, "Forget paired computers", null, { forget = true }) {
@@ -477,4 +480,58 @@ private fun SettingsRow(icon: ImageVector, label: String, description: String?, 
         }
         trailing()
     }
+}
+
+@Composable
+private fun PolicyContent(title: String) {
+    val assets = LocalContext.current.assets
+    val sections = remember(title) {
+        val document = assets.open("policies.json").bufferedReader().use { it.readText() }
+        JSONObject(document).getJSONArray(title)
+    }
+    Column(Modifier.pageScroll().padding(bottom = 28.dp)) {
+        repeat(sections.length()) { index ->
+            val section = sections.getJSONArray(index)
+            val heading = section.getString(0)
+            val icon = when (heading) {
+                "Microphone access" -> Icons.Outlined.MicNone
+                "Local discovery and pairing" -> Icons.Outlined.Wifi
+                "What travels between devices" -> Icons.Outlined.SyncAlt
+                "Recordings and other apps" -> Icons.Outlined.GraphicEq
+                "Storage and deletion" -> Icons.Outlined.Storage
+                "Feedback and external links" -> Icons.AutoMirrored.Outlined.OpenInNew
+                "Using VoxTether" -> Icons.Outlined.GraphicEq
+                "Permission to record" -> Icons.Outlined.VerifiedUser
+                "Paired devices" -> Icons.Outlined.Devices
+                "Recordings and reliability" -> Icons.Outlined.Backup
+                "Third-party software" -> Icons.Outlined.Apps
+                "Software license" -> Icons.Outlined.Description
+                "Warranty and liability" -> Icons.Outlined.Balance
+                "Questions" -> Icons.AutoMirrored.Outlined.HelpOutline
+                else -> Icons.Outlined.Info
+            }
+            Row(Modifier.padding(top = 18.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(heading, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            Text(section.getString(1), style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.pageScroll(): Modifier {
+    val scroll = rememberScrollState()
+    val background = MaterialTheme.colorScheme.background
+    return drawWithCache {
+        val height = 22.dp.toPx()
+        val fade = Brush.verticalGradient(listOf(background, background.copy(alpha = 0f)), endY = height)
+        onDrawWithContent {
+            drawContent()
+            if (scroll.value > 0) {
+                drawRect(fade, size = size.copy(height = height), alpha = (scroll.value / height).coerceAtMost(1f))
+            }
+        }
+    }.verticalScroll(scroll)
 }

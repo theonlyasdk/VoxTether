@@ -8,6 +8,7 @@
 **/node_modules/
 desktop/ui/tokens.css
 desktop/ui/main.js
+desktop/ui/policies.js
 desktop/ui/instrument_*.ttf
 desktop/ui/OFL.txt
 desktop/gen/schemas/

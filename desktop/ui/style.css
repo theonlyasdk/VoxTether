@@ -157,3 +157,9 @@ dialog .actions { margin-top: var(--space-small); }
   .status-card { min-height: 180px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+
+#policy { max-width: 640px; }
+#policy-title { font: 30px Editorial, Georgia, serif; }
+#policy-body { max-height: 65vh; overflow-y: auto; padding-right: 10px; }
+#policy-body h3 { font-size: 17px; color: var(--accent); margin: 20px 0 6px; }
+#policy-body p { line-height: 1.55; }

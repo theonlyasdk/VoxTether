@@ -1,0 +1,62 @@
+{
+  "Privacy Policy": [
+    [
+      "Microphone access",
+      "When you start hosting, VoxTether waits for a computer to connect. Microphone capture starts after a paired computer connects. Streaming can continue with the screen off. Tap Stop hosting to end the stream and prevent reconnection."
+    ],
+    [
+      "Local discovery and pairing",
+      "While hosting over Wi-Fi, your phone advertises its model and connection address to devices on the local network. First-time pairing requires a code and approval on your phone. Keep the code private. If you copy it, it also goes to your system clipboard."
+    ],
+    [
+      "What travels between devices",
+      "VoxTether sends microphone audio, audio format, input device details and timing information to the paired computer over an encrypted connection. The computer sends its name, playback status and connection measurements back. VoxTether has no account system, cloud audio storage or analytics service."
+    ],
+    [
+      "Recordings and other apps",
+      "The desktop saves recordings, markers and recovery data locally. A recording of the original input can include audio even while virtual microphone output is muted. Apps that use the virtual microphone can process, record or transmit that audio under their own privacy policies."
+    ],
+    [
+      "Storage and deletion",
+      "Both devices store preferences and pairing credentials locally. Use Forget paired computers on Android or Forget under Paired phones on desktop to remove saved access. Delete recordings in the desktop Library. Exported copies remain wherever you saved them until you delete them separately."
+    ],
+    [
+      "Feedback and external links",
+      "Website and GitHub links open outside VoxTether. Those sites handle visits under their own policies. Feedback opens the public GitHub issue tracker. Only submit information you want to share publicly. Leave out pairing codes, private addresses and personal recordings."
+    ]
+  ],
+  "Terms of Service": [
+    [
+      "Using VoxTether",
+      "VoxTether is an open-source tool for streaming microphone audio between your devices and recording it on your computer. You control when hosting starts, which computers can connect and where recordings are saved."
+    ],
+    [
+      "Permission to record",
+      "Only use equipment and networks you have permission to use. Before streaming, recording or sharing audio, obtain the permissions required by applicable laws and agreements. Respect the privacy and rights of everyone whose voice you capture."
+    ],
+    [
+      "Paired devices",
+      "Approve only computers you trust. A paired computer can reconnect while hosting is active. Stop hosting when you finish and revoke access when a computer is lost, shared or no longer trusted."
+    ],
+    [
+      "Recordings and reliability",
+      "Check your input and output before an important session. Network interruptions, hardware changes and operating system restrictions can affect audio quality or interrupt a recording. Keep backup copies of recordings you need."
+    ],
+    [
+      "Third-party software",
+      "Virtual audio drivers, operating systems, call apps and external websites have their own terms and privacy practices. You choose which services receive the audio from your virtual microphone."
+    ],
+    [
+      "Software license",
+      "VoxTether is distributed under the GNU General Public License version 3. You may use, study, modify and redistribute the software under that license. The LICENSE file in the source repository contains the full terms. Bundled components retain their respective licenses."
+    ],
+    [
+      "Warranty and liability",
+      "VoxTether is provided as is, without warranty to the extent permitted by law. Sections 15 and 16 of the GNU GPL version 3 describe the warranty disclaimer and limits of liability. These terms preserve your rights under the license and applicable law."
+    ],
+    [
+      "Questions",
+      "Use Feedback in Settings to open the VoxTether issue tracker on GitHub for questions about these terms or the software."
+    ]
+  ]
+}

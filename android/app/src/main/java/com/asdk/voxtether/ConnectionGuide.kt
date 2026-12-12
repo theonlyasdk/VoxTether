@@ -2,9 +2,7 @@ package com.asdk.voxtether
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -23,7 +21,7 @@ import androidx.compose.ui.unit.sp
 internal fun ConnectionGuide(mode: String, networkSettings: () -> Unit, back: () -> Unit) {
     var usb by rememberSaveable { mutableStateOf(mode == "USB") }
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp),
+    Column(Modifier.fillMaxWidth().pageScroll().padding(bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Image(painterResource(R.drawable.connection_guide), null,
             Modifier.widthIn(max = 510.dp).fillMaxWidth().aspectRatio(2.4f).clip(MaterialTheme.shapes.medium))

@@ -368,11 +368,13 @@ fn reveal_take(app: State<App>, id: String) -> Reply<()> {
 }
 
 #[tauri::command]
-fn open_github(project: bool) -> Reply<()> {
-    let url = if project {
-        "https://github.com/theonlyasdk/VoxTether"
-    } else {
-        "https://github.com/theonlyasdk"
+fn open_link(destination: String) -> Reply<()> {
+    let url = match destination.as_str() {
+        "creator" => "https://github.com/theonlyasdk",
+        "source" => "https://github.com/theonlyasdk/VoxTether",
+        "feedback" => "https://github.com/theonlyasdk/VoxTether/issues",
+        "website" => "https://theonlyasdk.github.io/",
+        _ => return Err("Unknown link".into()),
     };
     open::that(url).map_err(|error| error.to_string())
 }
@@ -416,7 +418,7 @@ fn entry() -> Result<()> {
             choose_output,
             refresh_outputs,
             audio_setup,
-            open_github,
+            open_link,
             usb_accessory,
             set_autostart,
             record_start,
