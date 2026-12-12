@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 const shared = new URL('../shared/', import.meta.url);
 const ui = new URL('./ui/', import.meta.url);
@@ -24,5 +24,11 @@ if (process.platform === 'darwin') {
   const library = available.find(Boolean);
   if (!library) throw new Error('Install libusb before packaging the macOS client.');
   await mkdir(helpers, { recursive: true });
-  await copyFile(library, new URL('libusb-1.0.0.dylib', helpers));
+  const bundledLibrary = new URL('libusb-1.0.0.dylib', helpers);
+  // Homebrew libraries may be read-only. Tauri overwrites its copy on subsequent builds.
+  await chmod(bundledLibrary, 0o755).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  await copyFile(library, bundledLibrary);
+  await chmod(bundledLibrary, 0o755);
 }
