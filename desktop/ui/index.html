@@ -100,6 +100,36 @@
     <symbol id="globe-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" />
   <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
   <path d="M2 12h20" /></symbol>
+    <symbol id="arrow-left-right-icon" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4" />
+  <path d="M4 7h16" />
+  <path d="m16 21 4-4-4-4" />
+  <path d="M20 17H4" /></symbol>
+    <symbol id="hard-drive-icon" viewBox="0 0 24 24"><path d="M10 16h.01" />
+  <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+  <path d="M21.946 12.013H2.054" />
+  <path d="M6 16h.01" /></symbol>
+    <symbol id="external-link-icon" viewBox="0 0 24 24"><path d="M15 3h6v6" />
+  <path d="M10 14 21 3" />
+  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></symbol>
+    <symbol id="monitor-smartphone-icon" viewBox="0 0 24 24"><path d="M10 14v4" />
+  <path d="M18 5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h7" />
+  <path d="M7 18h4" />
+  <rect x="15" y="9" width="7" height="12" rx="2" /></symbol>
+    <symbol id="layout-grid-icon" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1" />
+  <rect width="7" height="7" x="14" y="3" rx="1" />
+  <rect width="7" height="7" x="14" y="14" rx="1" />
+  <rect width="7" height="7" x="3" y="14" rx="1" /></symbol>
+    <symbol id="scale-icon" viewBox="0 0 24 24"><path d="M12 3v18" />
+  <path d="m19 8 3 8a5 5 0 0 1-6 0zV7" />
+  <path d="M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1" />
+  <path d="m5 8 3 8a5 5 0 0 1-6 0zV7" />
+  <path d="M7 21h10" /></symbol>
+    <symbol id="circle-help-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" />
+  <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" />
+  <path d="M12 17h.01" /></symbol>
+    <symbol id="cloud-backup-icon" viewBox="0 0 24 24"><path d="M21 15.251A4.5 4.5 0 0 0 17.5 8h-1.79A7 7 0 1 0 3 13.607" />
+  <path d="M7 11v4h4" />
+  <path d="M8 19a5 5 0 0 0 9-3 4.5 4.5 0 0 0-4.5-4.5 4.82 4.82 0 0 0-3.41 1.41L7 15" /></symbol>
   </svg>
   <header class="top">
     <div class="brand"><svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg>VoxTether</div>
@@ -141,6 +171,7 @@
           <svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg>
           <h1 id="status-title">Connect your phone</h1>
           <p id="status-description" class="muted">Open VoxTether on your phone and start hosting.</p>
+          <canvas id="live-wave" hidden aria-label="Live microphone input"></canvas>
           <span class="stream-status" id="status-label">Idle</span>
           <p id="link-problem" class="error"></p>
           <div class="actions">
@@ -227,18 +258,20 @@
         </div>
       </section>
       <section class="card stack">
-        <h2>Global shortcuts</h2>
+        <div class="row split"><h2>Global shortcuts</h2>
+          <button id="save-hotkeys"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg><span>Save shortcuts</span></button>
+        </div>
         <div class="form">
           <label>Global mute<select id="key-mute"></select></label>
           <label>Push-to-talk<select id="key-talk"></select></label>
           <label>Add marker<select id="key-marker"></select></label>
-          <button id="save-hotkeys"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg>Save shortcuts</button>
           <p id="shortcut-status" class="detail"></p>
         </div>
       </section>
       <section class="card stack">
         <h2>Desktop</h2>
         <div class="preferences">
+          <label>Visualization<select id="visualization"><option>Bars</option><option>Dots</option><option>Ribbon</option></select></label>
           <label>Start VoxTether at login<input id="autostart" type="checkbox"></label>
           <label>Close to tray<input id="close-to-tray" type="checkbox"></label>
         </div>

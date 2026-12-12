@@ -13,7 +13,7 @@ type Snapshot = { devices: Device[]; peers: Device[]; endpoints: Endpoint[]; sel
   status: { stage: string; name: string; usb: boolean; address: string; format: Format | null; input: number; output: number;
     muted: boolean; problem: string; dsp_ms: number; jitter_ms: number; rtt_ms: number | null; };
   output_device: { format: string; buffer_ms: number; underruns: number; problem: string; };
-  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean; resume_usb: boolean; shortcut_problem: string;
+  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean; resume_usb: boolean; visualization: string; shortcut_problem: string;
   recording: [number, boolean] | null; saving: boolean; recording_problem: string;
 };
 
@@ -131,6 +131,8 @@ function render(state: Snapshot) {
   renderDevices(state);
   const status = state.status;
   const streaming = status.stage === "Streaming";
+  updateWaveform(streaming);
+  if (document.activeElement !== get("visualization")) get<HTMLSelectElement>("visualization").value = state.visualization;
   const idle = ["Idle", "Error"].includes(status.stage);
   get("qr-panel").hidden = wired || !idle;
   get("usb-status").hidden = !wired || !idle;
@@ -290,6 +292,7 @@ function draw() {
 
 document.querySelectorAll<HTMLButtonElement>("nav button").forEach((node) => node.onclick = () => {
   activePage = node.dataset.page ?? "connection";
+  window.scrollTo(0, 0);
   for (const page of ["connection", "library", "settings"]) get(`page-${page}`).hidden = page !== activePage;
   document.querySelectorAll("nav button").forEach((item) => item.removeAttribute("aria-current"));
   node.setAttribute("aria-current", "page");
@@ -309,6 +312,14 @@ get("processed").onchange = () => { if (cache) render(cache); };
 for (const destination of ["creator", "source", "feedback", "website"]) {
   bind(destination, "open_link", () => ({ destination }));
 }
+const policyIcons: Record<string, string> = {
+  "Microphone access": "mic", "Local discovery and pairing": "wifi",
+  "What travels between devices": "arrow-left-right", "Recordings and other apps": "wave",
+  "Storage and deletion": "hard-drive", "Feedback and external links": "external-link",
+  "Using VoxTether": "wave", "Permission to record": "shield-check", "Paired devices": "monitor-smartphone",
+  "Recordings and reliability": "cloud-backup", "Third-party software": "layout-grid",
+  "Software license": "file-text", "Warranty and liability": "scale", "Questions": "circle-help"
+};
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-policy]")) {
   button.onclick = () => {
     const title = button.dataset.policy!;
@@ -318,7 +329,13 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-policy]
     body.replaceChildren();
     for (const [heading, text] of policies[title]) {
       const section = document.createElement("h3");
-      section.textContent = heading;
+      const icon = document.createElementNS(svgNamespace, "svg");
+      icon.setAttribute("class", "icon");
+      icon.setAttribute("aria-hidden", "true");
+      const use = document.createElementNS(svgNamespace, "use");
+      use.setAttribute("href", `#${policyIcons[heading] ?? "file-text"}-icon`);
+      icon.append(use);
+      section.append(icon, heading);
       const paragraph = document.createElement("p");
       paragraph.textContent = text;
       body.append(section, paragraph);
@@ -360,7 +377,13 @@ for (const key of ["mute", "talk", "marker"]) {
   const select = get<HTMLSelectElement>(`key-${key}`);
   for (let i = 1; i <= 12; i++) select.add(new Option(`F${i}`, `F${i}`));
 }
-bind("save-hotkeys", "set_hotkeys", () => ({ keys: { mute: value("key-mute"), talk: value("key-talk"), marker: value("key-marker") } }));
+let savedTimer = 0;
+get("save-hotkeys").onclick = () => void run(async () => {
+  await call("set_hotkeys", { keys: { mute: value("key-mute"), talk: value("key-talk"), marker: value("key-marker") } });
+  window.clearTimeout(savedTimer);
+  buttonState("save-hotkeys", "check", "Saved");
+  savedTimer = window.setTimeout(() => buttonState("save-hotkeys", "save", "Save shortcuts"), 1600);
+});
 get("autostart").onchange = () => void run(() => call("set_autostart", { enabled: checked("autostart") }));
 get("refresh-library").onclick = () => void run(() => loadLibrary(activeTake?.id));
 get("rename-take").onclick = () => void run(async () => {
@@ -397,6 +420,91 @@ get("wave").onclick = (event) => {
 get("player").ontimeupdate = draw;
 get("player").onloadedmetadata = draw;
 new ResizeObserver(draw).observe(get("wave"));
+get("visualization").onchange = () => void run(() => call("set_visualization", { style: value("visualization") }));
+
+const waveCanvas = get<HTMLCanvasElement>("live-wave");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let sampling = false;
+function updateWaveform(streaming: boolean) {
+  waveCanvas.hidden = !streaming || reducedMotion.matches;
+  if (!sampling && !waveCanvas.hidden && activePage === "connection" && !document.hidden) void sampleWaveform();
+}
+
+async function sampleWaveform() {
+  if (waveCanvas.hidden || activePage !== "connection" || document.hidden) { sampling = false; return; }
+  sampling = true;
+  try {
+    const peaks = await call<number[]>("live_waveform");
+    drawLive(peaks, value("visualization"));
+    window.setTimeout(sampleWaveform, 29);
+  } catch (problem) { sampling = false; error(problem); }
+}
+
+function drawLive(peaks: number[], style: string) {
+  const ctx = waveCanvas.getContext("2d");
+  if (!ctx || !waveCanvas.clientWidth || !peaks.length) return;
+  const width = Math.round(waveCanvas.clientWidth * devicePixelRatio);
+  const height = Math.round(waveCanvas.clientHeight * devicePixelRatio);
+  if (waveCanvas.width !== width || waveCanvas.height !== height) {
+    waveCanvas.width = width;
+    waveCanvas.height = height;
+  }
+  ctx.clearRect(0, 0, width, height);
+  const mid = height / 2, step = width / peaks.length;
+  const colors = getComputedStyle(waveCanvas);
+  const tint = ctx.createLinearGradient(0, 0, width, 0);
+  tint.addColorStop(0, colors.getPropertyValue("--live"));
+  tint.addColorStop(.5, colors.getPropertyValue("--accent"));
+  tint.addColorStop(1, colors.getPropertyValue("--live"));
+  ctx.strokeStyle = ctx.fillStyle = tint;
+  ctx.lineCap = "round";
+  ctx.globalAlpha = 1;
+  // Same dB scale and smoothstep edge envelope as Android's LiveWaveform.
+  const heights = peaks.map((peak, i) => {
+    const t = Math.min(1, Math.min(i, peaks.length - 1 - i) / 9);
+    const level = Math.min(1, (60 + 20 * Math.log10(Math.max(.001, peak))) / 60);
+    return level * mid * .88 * t * t * (3 - 2 * t);
+  });
+  if (style === "Ribbon") {
+    ctx.beginPath();
+    for (const sign of [-1, 1]) {
+      ctx.moveTo(step / 2, mid);
+      for (let i = 1; i < heights.length; i++) {
+        const x = i * step, y = mid + sign * heights[i];
+        ctx.bezierCurveTo(x, mid + sign * heights[i-1], x, y, x + step / 2, y);
+      }
+    }
+    ctx.lineWidth = 1.6 * devicePixelRatio;
+    ctx.stroke();
+    ctx.globalAlpha = .16;
+    ctx.fill();
+    return;
+  }
+  heights.forEach((h, i) => {
+    const x = step * (i + .5);
+    const opacity = .48 + .52 * i / (heights.length - 1);
+    ctx.beginPath();
+    if (style === "Dots") {
+      ctx.globalAlpha = opacity;
+      const count = Math.round(h / step);
+      for (let j = -count; j <= count; j++) {
+        ctx.moveTo(x + step * .32, mid + j * step);
+        ctx.arc(x, mid + j * step, step * .32, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    } else {
+      ctx.moveTo(x, mid - h);
+      ctx.lineTo(x, mid + h);
+      ctx.lineWidth = step * 1.65;
+      ctx.globalAlpha = h / mid * .13;
+      ctx.stroke();
+      ctx.lineWidth = step * .58;
+      ctx.globalAlpha = opacity;
+      ctx.stroke();
+    }
+  });
+}
+
 let lastPixels = "";
 async function pollPairing() {
   const usb = wired;

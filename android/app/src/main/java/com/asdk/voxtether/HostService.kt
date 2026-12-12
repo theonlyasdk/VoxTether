@@ -315,7 +315,7 @@ class HostService : Service() {
                 val buffer = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.LITTLE_ENDIAN)
                 var frame = 0L
                 var peak = 0f
-                var lastWave = 0L
+                var waveFrames = 0
                 var lastStatus = 0L
                 var lastFormat = capture.info.toString()
                 while (running && !socket.isClosed) {
@@ -325,22 +325,21 @@ class HostService : Service() {
                     buffer.position(0)
                     buffer.get(bytes, 0, count)
                     val now = SystemClock.elapsedRealtimeNanos()
-                    // Accumulate every PCM peak between display updates, including brief transients.
-                    if (waveform.subscriptionCount.value > 0) {
-                        peak = maxOf(peak, capture.level(bytes, count))
-                        if (now - lastWave >= 30_000_000L) {
+                    // Bin by captured frames, independent of scheduler and network jitter.
+                    waveFrames += count / capture.frameBytes
+                    if (waveform.subscriptionCount.value > 0) peak = maxOf(peak, capture.level(bytes, count))
+                    if (waveFrames >= 3 * (capture.rate / 100)) {
+                        if (waveform.subscriptionCount.value > 0) {
                             val history = waveform.value
                             val next = FloatArray(history.size)
                             history.copyInto(next, startIndex = 1)
                             next[next.lastIndex] = peak
                             waveform.value = next
-                            peak = 0f
-                            lastWave = now
+                        } else if (waveform.value.any { it != 0f }) {
+                            waveform.value = FloatArray(48)
                         }
-                    } else if (lastWave != 0L) {
-                        waveform.value = FloatArray(waveform.value.size)
-                        lastWave = 0L
                         peak = 0f
+                        waveFrames = 0
                     }
                     val ping = probe.getAndSet(-1L)
                     if (ping >= 0) output.control(JSONObject().put("pong", ping))

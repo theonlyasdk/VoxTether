@@ -29,6 +29,7 @@ pub struct Preferences {
     pub hotkeys: crate::shortcuts::Hotkeys,
     pub autostart: bool,
     pub close_to_tray: bool,
+    pub visualization: Visualization,
 }
 
 impl Default for Preferences {
@@ -42,8 +43,16 @@ impl Default for Preferences {
             hotkeys: crate::shortcuts::Hotkeys::default(),
             autostart: false,
             close_to_tray: true,
+            visualization: Visualization::Bars,
         }
     }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Visualization {
+    Bars,
+    Dots,
+    Ribbon,
 }
 
 #[derive(Clone, Serialize)]
@@ -53,6 +62,8 @@ pub struct Status {
     pub name: String,
     pub usb: bool,
     pub format: Option<Format>,
+    #[serde(skip)]
+    pub waveform: [f32; 48],
     pub input: f32,
     pub output: f32,
     pub muted: bool,
@@ -70,6 +81,7 @@ impl Default for Status {
             name: String::new(),
             usb: false,
             format: None,
+            waveform: [0.0; 48],
             input: 0.0,
             output: 0.0,
             muted: false,
@@ -118,6 +130,7 @@ pub struct Snapshot {
     pub shortcut_problem: String,
     pub autostart: bool,
     pub close_to_tray: bool,
+    pub visualization: Visualization,
     pub recording: Option<(f64, bool)>,
     pub saving: bool,
     pub recording_problem: String,
@@ -225,6 +238,7 @@ impl App {
             shortcut_problem: crate::shortcuts::limitation(),
             autostart: prefs.autostart,
             close_to_tray: prefs.close_to_tray,
+            visualization: prefs.visualization,
             recording: self
                 .0
                 .recording
@@ -616,6 +630,8 @@ impl App {
         let receive = async {
             let mut format: Option<Format> = None;
             let mut expected_frame = 0;
+            let mut wave_frames = 0;
+            let mut wave_peak = 0f32;
             let mut previous = None::<(u64, Instant)>;
             let mut jitter_ms = 0.0;
             let mut stem = None::<Playout>;
@@ -655,6 +671,8 @@ impl App {
                         )?;
                         new.validate()?;
                         expected_frame = 0;
+                        wave_frames = 0;
+                        wave_peak = 0.0;
                         previous = None;
                         current_output.clear();
                         stem = None;
@@ -749,6 +767,15 @@ impl App {
                             let _ = playout.send.try_send(samples);
                         }
                         let mut status = self.0.status.lock().unwrap();
+                        // Same three capture blocks per bar as Android, before DSP.
+                        wave_frames += frames;
+                        wave_peak = wave_peak.max(input_peak);
+                        if wave_frames >= (format.rate as usize / 100) * 3 {
+                            status.waveform.rotate_left(1);
+                            status.waveform[47] = wave_peak;
+                            wave_frames = 0;
+                            wave_peak = 0.0;
+                        }
                         status.input = input_peak;
                         status.output = output_peak;
                         status.muted = muted;

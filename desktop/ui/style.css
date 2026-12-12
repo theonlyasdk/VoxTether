@@ -159,7 +159,25 @@ dialog .actions { margin-top: var(--space-small); }
 @media (min-width: 801px) and (max-width: 920px), (max-width: 600px) {
   .recording-controls.actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.settings h1 { text-align: center; margin: 12px 0; }
+#live-wave { width: min(100%, 350px); height: 100px; }
+.status-card:has(#live-wave:not([hidden])) { padding-bottom: 20px; gap: 7px; }
+.status-card:has(#live-wave:not([hidden])) > .icon { width: 36px; height: 36px; }
+.status-card:has(#live-wave:not([hidden])) .stream-status:not([data-live="false"]) { display: none; }
+.settings h1 {
+  pointer-events: none; text-align: center; position: sticky; z-index: 2; top: 0; margin: -24px 0 -15px; padding: 24px 0 30px;
+  background: linear-gradient(var(--background), color-mix(in srgb, var(--background) 96%, transparent) 52%, color-mix(in srgb, var(--background) 82%, transparent) 65%, transparent);
+}
+#page-connection::before, #page-library::before {
+  content: ""; display: block; position: sticky; top: 0; height: 34px; margin: -24px 0 -10px;
+  pointer-events: none; z-index: 1; background: linear-gradient(var(--background), transparent);
+}
+#page-library::before { grid-column: 1 / -1; margin-bottom: -26px; }
+button.compact, #policy button, #paired-list button, #driver-button { background: transparent; color: var(--accent); }
+button.compact:hover, #policy button:hover, #paired-list button:hover, #driver-button:hover { background: var(--accent-container); }
+#policy form { pointer-events: none; position: relative; z-index: 1; background: linear-gradient(var(--surface), color-mix(in srgb, var(--surface) 95%, transparent) 52%, transparent); padding-bottom: 26px; }
+#policy form button { pointer-events: auto; }
+#policy-body { margin-top: -70px; padding-top: 58px; }
+#policy-body h3 { display: flex; gap: 10px; align-items: center; }
 .settings .card { background: transparent; padding: 0; gap: 10px; }
 .settings h2 { padding: 6px 14px 0; color: var(--accent); font-size: 16px; }
 .settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list {
@@ -173,7 +191,7 @@ dialog .actions { margin-top: var(--space-small); }
 :is(.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list) > :first-child {
   border-start-start-radius: 19px; border-start-end-radius: 19px;
 }
-:is(.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list) > :is(:last-child, :has(+ .detail), :has(+ #save-hotkeys)) {
+:is(.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list) > :is(:last-child, :has(+ .detail)) {
   border-end-start-radius: 19px; border-end-end-radius: 19px;
 }
 .settings .actions button:hover, .devices button:hover, .take-list button:hover,
@@ -184,8 +202,9 @@ dialog .actions { margin-top: var(--space-small); }
 .toggle input { justify-self: end; }
 .settings input[type=range] { grid-column: 1 / -1; }
 #gain-value, #strength-value { text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
-#save-hotkeys { margin-top: 10px; }
-#paired-list:empty::before { content: "No paired phones"; color: var(--muted); padding: 4px 14px; }
+#save-hotkeys { border-radius: var(--radius-pill); padding-inline: 16px; min-height: 40px; color: var(--accent); background: transparent; }
+#save-hotkeys:hover { background: var(--accent-container); }
+#paired-list:empty::before { content: "No paired phones"; color: var(--muted); padding: 18px; background: var(--surface); border-radius: 19px; }
 .take-list button { background: var(--alternate); }
 .settings .actions .icon { color: var(--muted); width: 21px; height: 21px; }
 #page-connection > .stack { gap: 3px; }

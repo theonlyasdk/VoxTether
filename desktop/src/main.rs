@@ -38,6 +38,16 @@ fn snapshot(app: State<App>) -> session::Snapshot {
 }
 
 #[tauri::command]
+fn set_visualization(app: State<App>, style: session::Visualization) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.visualization = style))
+}
+
+#[tauri::command]
+fn live_waveform(app: State<App>) -> Vec<f32> {
+    app.0.status.lock().unwrap().waveform.to_vec()
+}
+
+#[tauri::command]
 fn set_close_to_tray(app: State<App>, enabled: bool) -> Reply<()> {
     reply(app.persist(|prefs| prefs.close_to_tray = enabled))
 }
@@ -477,6 +487,8 @@ fn entry() -> Result<()> {
             pairing_mode,
             pairing_poll,
             set_close_to_tray,
+            set_visualization,
+            live_waveform,
             connect,
             disconnect,
             forget,

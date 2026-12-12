@@ -19,6 +19,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
             val state by HostService.state.collectAsState()
             var mode by remember { mutableStateOf(if (voxAccessory() != null) "USB" else prefs.getString("mode", "Wi-Fi") ?: "Wi-Fi") }
             var profile by remember { mutableStateOf(prefs.getString("profile", "Maximum")!!) }
+            var visualization by remember { mutableStateOf(prefs.getString("visualization", "Bars")!!) }
             var profileMenu by remember { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
             var keepScreen by remember { mutableStateOf(prefs.getBoolean("keep", false)) }
@@ -180,167 +182,168 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography) {
                 Scaffold(containerColor = scheme.background, contentWindowInsets = WindowInsets.safeDrawing) { content ->
                     PageStack(Modifier.fillMaxSize().padding(content).consumeWindowInsets(content)) { page, open, back ->
-                        Column(Modifier.fillMaxSize().padding(horizontal = padding)) {
-                            Row(Modifier.fillMaxWidth().height(62.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.fillMaxSize().padding(horizontal = padding)) {
+                            Column(Modifier.fillMaxSize()) {
+                                if (page == "Settings") {
+                                    SettingsContent(prefs, state, keepScreen, { keepScreen = it }, open, armed, profile, visualization, {
+                                        visualization = it
+                                        prefs.edit().putString("visualization", it).apply()
+                                    }) { profileMenu = true }
+                                } else if (page == "Connection help") {
+                                    ConnectionGuide(if (armed) state.mode else mode, { openTethering() }, back)
+                                } else if (page.isNotEmpty()) {
+                                    PolicyContent(page)
+                                } else {
+                                    val selected = if (armed) state.mode else mode
+                                    if (menu && !armed) {
+                                        ChoiceSheet("Connection", listOf("Wi-Fi", "USB"), selected,
+                                            { if (it == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi },
+                                            { menu = false }) {
+                                            mode = it
+                                            prefs.edit().putString("mode", it).apply()
+                                            menu = false
+                                        }
+                                    }
+                                    Column(Modifier.weight(1f).fillMaxWidth().pageScroll().padding(vertical = 28.dp),
+                                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (state.stage == "Searching") CircularProgressIndicator(Modifier.size(27.dp),
+                                            color = scheme.secondary, strokeWidth = 2.dp)
+                                        else Icon(painterResource(R.drawable.waveform), null,
+                                            Modifier.size(56.dp), tint = scheme.primary)
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(when {
+                                            denied -> "Permission needed"
+                                            state.stage == "Searching" -> "Looking for clients…"
+                                            state.stage == "Streaming" -> "You’re live"
+                                            state.stage == "Connected" -> "Connected"
+                                            state.stage == "Error" -> "Connection error"
+                                            else -> "Your phone, your mic"
+                                        }, style = typography.headlineLarge,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(when {
+                                            denied -> "Allow microphone and local-network access to host."
+                                            state.problem.isNotBlank() -> state.problem
+                                            state.client.isNotBlank() -> state.client
+                                            state.address == USB_DEBUG -> "Waiting for an authorized USB computer or USB tethering."
+                                            state.address.isNotBlank() -> state.address
+                                            selected == "USB" -> "Connect your phone with a USB cable."
+                                            else -> "Connect both devices to the same Wi-Fi network."
+                                        }, Modifier.widthIn(max = 285.dp), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                        if (!armed) {
+                                            Spacer(Modifier.height(24.dp))
+                                            ActionButton("$profile quality",
+                                                Icons.Outlined.GraphicEq, { profileMenu = true },
+                                                colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
+                                        }
+                                        if (!armed || (selected == "Wi-Fi" && state.stage == "Searching")) {
+                                            Spacer(Modifier.height(8.dp))
+                                            if (!sending) {
+                                                ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
+                                                    scanMessage = ""
+                                                    showScanner = true
+                                                    cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                                    if (!cameraAllowed) camera.launch(Manifest.permission.CAMERA)
+                                                }, colors = ButtonDefaults.filledTonalButtonColors())
+                                                if (!armed) {
+                                                    Spacer(Modifier.height(8.dp))
+                                                    ActionButton("Pair manually", Icons.Outlined.Password, {
+                                                        scanMessage = ""
+                                                        mode = "Wi-Fi"
+                                                        requestHosting(mode)
+                                                    }, Modifier.fillMaxWidth(),
+                                                        ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
+                                                }
+                                            }
+                                            if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
+                                                color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                        }
+                                        if (!sending && state.code.isNotBlank() && state.address != USB_DEBUG) {
+                                            Spacer(Modifier.height(20.dp))
+                                            Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
+                                                Column(Modifier.padding(16.dp)) {
+                                                    Text("Pairing code", style = typography.labelLarge)
+                                                    Text("On your PC, choose Pair manually and enter this code.",
+                                                        color = scheme.onSurfaceVariant)
+                                                    Spacer(Modifier.height(8.dp))
+                                                    Text(state.code)
+                                                    Spacer(Modifier.height(8.dp))
+                                                    ActionButton("Copy code", Icons.Outlined.ContentCopy, {
+                                                        getSystemService(ClipboardManager::class.java)
+                                                            .setPrimaryClip(ClipData.newPlainText("VoxTether pairing code", state.code))
+                                                    }, Modifier.fillMaxWidth())
+                                                }
+                                            }
+                                        }
+                                        state.format?.let {
+                                            Spacer(Modifier.height(20.dp))
+                                            Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
+                                                Column(Modifier.padding(16.dp)) {
+                                                    Text(state.pcStatus.ifBlank { "Streaming" }, color = scheme.tertiary)
+                                                    Spacer(Modifier.height(8.dp))
+                                                    LiveWaveform(visualization)
+                                                    Spacer(Modifier.height(8.dp))
+                                                    Text(formatSummary(it), style = typography.labelLarge)
+                                                    state.rttMs?.let { roundTrip -> Text("Link round trip $roundTrip ms", style = typography.labelLarge) }
+                                                    Spacer(Modifier.height(8.dp))
+                                                    ActionButton("Disconnect desktop", Icons.Outlined.LinkOff,
+                                                        { command(HostService.DISCONNECT) }, Modifier.fillMaxWidth())
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (selected == "USB" && (armed || voxAccessory() != null) && (state.address.isBlank() || state.address == USB_DEBUG) && state.client.isEmpty()) {
+                                        val accessory = voxAccessory()
+                                        val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
+                                        ActionButton(
+                                            if (needsAccess) "Allow USB accessory" else "Open USB settings",
+                                            Icons.Outlined.Usb,
+                                            {
+                                                if (needsAccess) {
+                                                    val result = PendingIntent.getBroadcast(this@MainActivity, 8,
+                                                        Intent("com.asdk.voxtether.ACCESSORY_PERMISSION").setPackage(packageName),
+                                                        PendingIntent.FLAG_IMMUTABLE)
+                                                    getSystemService(UsbManager::class.java).requestPermission(accessory, result)
+                                                } else openTethering()
+                                            }, Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(100.dp), color = scheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
+                                        Row(Modifier.padding(7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            val transport = if (selected == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
+                                            if (armed) {
+                                                Icon(transport, selected, Modifier.padding(horizontal = 14.dp))
+                                            } else {
+                                                ActionButton(selected, transport, { menu = true }, Modifier.weight(0.8f))
+                                            }
+                                            ActionButton(
+                                                when { armed -> "Stop hosting"; denied -> "Allow access"; else -> "Start hosting" },
+                                                when { armed -> Icons.Outlined.Stop; denied -> Icons.Outlined.LockOpen; else -> Icons.Outlined.Mic },
+                                                { scanMessage = ""; if (armed) command(HostService.STOP) else requestHosting(selected) },
+                                                Modifier.weight(1.2f), ButtonDefaults.buttonColors(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().height(AppBarHeight).zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
                                 if (page.isEmpty()) {
-                                    FilledTonalIconButton({ open("Connection help") }) {
+                                    IconButton({ open("Connection help") }) {
                                         Icon(Icons.AutoMirrored.Outlined.HelpOutline, "Connection help")
                                     }
                                     Text("VoxTether", Modifier.weight(1f), style = typography.titleLarge,
                                         textAlign = TextAlign.Center)
-                                    FilledTonalIconButton({ open("Settings") }) {
+                                    IconButton({ open("Settings") }) {
                                         Icon(Icons.Outlined.Tune, "Settings")
                                     }
                                 } else {
-                                    FilledTonalIconButton(back, Modifier.size(48.dp)) {
+                                    IconButton(back, Modifier.size(48.dp)) {
                                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back")
                                     }
                                     Text(page, Modifier.weight(1f), style = typography.titleLarge, textAlign = TextAlign.Center)
                                     Spacer(Modifier.width(48.dp))
-                                }
-                            }
-                            if (page == "Settings") {
-                                SettingsContent(prefs, state, keepScreen, { keepScreen = it }, open, armed, profile) { profileMenu = true }
-                            } else if (page == "Connection help") {
-                                ConnectionGuide(if (armed) state.mode else mode, { openTethering() }, back)
-                            } else if (page.isNotEmpty()) {
-                                PolicyContent(page)
-                            } else {
-                                val selected = if (armed) state.mode else mode
-                                if (menu && !armed) {
-                                    ChoiceSheet("Connection", listOf("Wi-Fi", "USB"), selected,
-                                        { if (it == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi },
-                                        { menu = false }) {
-                                        mode = it
-                                        prefs.edit().putString("mode", it).apply()
-                                        menu = false
-                                    }
-                                }
-                                Column(Modifier.weight(1f).fillMaxWidth().pageScroll().padding(vertical = 28.dp),
-                                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                                    if (state.stage == "Searching") CircularProgressIndicator(Modifier.size(27.dp),
-                                        color = scheme.secondary, strokeWidth = 2.dp)
-                                    else if (state.format == null) Icon(painterResource(R.drawable.waveform), null,
-                                        Modifier.size(56.dp), tint = scheme.primary)
-                                    Spacer(Modifier.height(14.dp))
-                                    Text(when {
-                                        denied -> "Permission needed"
-                                        state.stage == "Searching" -> "Looking for clients…"
-                                        state.stage == "Streaming" -> "You’re live"
-                                        state.stage == "Connected" -> "Connected"
-                                        state.stage == "Error" -> "Connection error"
-                                        else -> "Your phone, your mic"
-                                    }, style = typography.headlineLarge,
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(when {
-                                        denied -> "Allow microphone and local-network access to host."
-                                        state.problem.isNotBlank() -> state.problem
-                                        state.client.isNotBlank() -> state.client
-                                        state.address == USB_DEBUG -> "Waiting for an authorized USB computer or USB tethering."
-                                        state.address.isNotBlank() -> state.address
-                                        selected == "USB" -> "Use a data cable with authorized USB debugging or USB tethering."
-                                        else -> "Connect both devices to the same Wi-Fi network."
-                                    }, Modifier.widthIn(max = 285.dp), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                    if (!armed) {
-                                        Spacer(Modifier.height(24.dp))
-                                        ActionButton("$profile quality",
-                                            Icons.Outlined.GraphicEq, { profileMenu = true },
-                                            colors = ButtonDefaults.buttonColors(scheme.surface, scheme.onSurface))
-                                    }
-                                    if (!armed || (selected == "Wi-Fi" && state.stage == "Searching")) {
-                                        Spacer(Modifier.height(24.dp))
-                                        Text("Pair over Wi-Fi", style = typography.titleLarge)
-                                        Text("On your PC, open VoxTether and choose Connection → Wi-Fi.",
-                                            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                            color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                        if (!sending) {
-                                            ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
-                                                scanMessage = ""
-                                                showScanner = true
-                                                cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                                                if (!cameraAllowed) camera.launch(Manifest.permission.CAMERA)
-                                            }, Modifier.fillMaxWidth())
-                                            if (!armed) {
-                                                Spacer(Modifier.height(8.dp))
-                                                ActionButton("Pair manually", Icons.Outlined.Password, {
-                                                    scanMessage = ""
-                                                    mode = "Wi-Fi"
-                                                    requestHosting(mode)
-                                                }, Modifier.fillMaxWidth(),
-                                                    ButtonDefaults.buttonColors(scheme.surface, scheme.onSurface))
-                                            }
-                                        }
-                                        if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
-                                            color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                    }
-                                    if (state.code.isNotBlank() && state.address != USB_DEBUG) {
-                                        Spacer(Modifier.height(20.dp))
-                                        Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
-                                            Column(Modifier.padding(16.dp)) {
-                                                Text("Pairing code", style = typography.labelLarge)
-                                                Text("On your PC, choose Pair manually and enter this code.",
-                                                    color = scheme.onSurfaceVariant)
-                                                Spacer(Modifier.height(8.dp))
-                                                Text(state.code)
-                                                Spacer(Modifier.height(8.dp))
-                                                ActionButton("Copy code", Icons.Outlined.ContentCopy, {
-                                                    getSystemService(ClipboardManager::class.java)
-                                                        .setPrimaryClip(ClipData.newPlainText("VoxTether pairing code", state.code))
-                                                }, Modifier.fillMaxWidth())
-                                            }
-                                        }
-                                    }
-                                    state.format?.let {
-                                        Spacer(Modifier.height(20.dp))
-                                        Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
-                                            Column(Modifier.padding(16.dp)) {
-                                                Text(state.pcStatus.ifBlank { "Streaming" }, color = scheme.tertiary)
-                                                Spacer(Modifier.height(8.dp))
-                                                LiveWaveform()
-                                                Spacer(Modifier.height(8.dp))
-                                                Text(formatSummary(it), style = typography.labelLarge)
-                                                state.rttMs?.let { roundTrip -> Text("Link round trip $roundTrip ms", style = typography.labelLarge) }
-                                                Spacer(Modifier.height(8.dp))
-                                                ActionButton("Disconnect desktop", Icons.Outlined.LinkOff,
-                                                    { command(HostService.DISCONNECT) }, Modifier.fillMaxWidth())
-                                            }
-                                        }
-                                    }
-                                }
-                                if (selected == "USB" && (state.address.isBlank() || state.address == USB_DEBUG) && state.client.isEmpty()) {
-                                    val accessory = voxAccessory()
-                                    val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
-                                    ActionButton(
-                                        if (needsAccess) "Allow USB accessory" else "Open USB settings",
-                                        Icons.Outlined.Usb,
-                                        {
-                                            if (needsAccess) {
-                                                val result = PendingIntent.getBroadcast(this@MainActivity, 8,
-                                                    Intent("com.asdk.voxtether.ACCESSORY_PERMISSION").setPackage(packageName),
-                                                    PendingIntent.FLAG_IMMUTABLE)
-                                                getSystemService(UsbManager::class.java).requestPermission(accessory, result)
-                                            } else openTethering()
-                                        }, Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                Surface(shape = RoundedCornerShape(100.dp), color = scheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                                    Row(Modifier.padding(7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        val transport = if (selected == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
-                                        if (armed) {
-                                            Icon(transport, selected, Modifier.padding(horizontal = 14.dp))
-                                        } else {
-                                            ActionButton(selected, transport, { menu = true }, Modifier.weight(0.8f))
-                                        }
-                                        ActionButton(
-                                            when { armed -> "Stop hosting"; denied -> "Allow access"; else -> "Start hosting" },
-                                            when { armed -> Icons.Outlined.Stop; denied -> Icons.Outlined.LockOpen; else -> Icons.Outlined.Mic },
-                                            { if (armed) command(HostService.STOP) else requestHosting(selected) },
-                                            Modifier.weight(1.2f), ButtonDefaults.buttonColors(),
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -389,7 +392,7 @@ private fun ActionButton(
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    colors: ButtonColors = ButtonDefaults.filledTonalButtonColors(),
+    colors: ButtonColors = ButtonDefaults.textButtonColors(),
 ) {
     Button(onClick, modifier.heightIn(min = 48.dp), colors = colors,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
@@ -434,12 +437,15 @@ private fun SettingsContent(
     open: (String) -> Unit,
     armed: Boolean,
     profile: String,
+    visualization: String,
+    setVisualization: (String) -> Unit,
     showQuality: () -> Unit,
 ) {
     val context = LocalContext.current
     val audio = context.getSystemService(AudioManager::class.java)
     val devices = audio.getDevices(AudioManager.GET_DEVICES_INPUTS)
     var microphone by remember { mutableIntStateOf(prefs.getInt("microphone", 0)) }
+    var visualMenu by remember { mutableStateOf(false) }
     var micMenu by remember { mutableStateOf(false) }
     var mono by remember { mutableStateOf(prefs.getBoolean("mono", false)) }
     var forget by remember { mutableStateOf(false) }
@@ -465,6 +471,20 @@ private fun SettingsContent(
             SettingsRow(Icons.Outlined.Info, "Technical details",
                 if (format == null) "Connect to see the active PCM format. Raw source: ${if (raw) "available" else "unavailable"}."
                 else "${format.optString("source")} · ${formatSummary(format)}\nDevice: ${format.optString("device_rate", "unknown")} Hz · ${format.optString("device_encoding", "unknown")} · ${format.optString("device_channels", "unknown")} ch\nRoute: ${format.optString("route")}\nEffects: ${format.optString("effects").ifBlank { "none reported" }}\nRaw source: ${if (raw) "available" else "unavailable"}\nLink round trip: ${state.rttMs?.let { "$it ms" } ?: "measuring"}") {}
+        }
+        Section("Display") {
+            SettingsRow(Icons.Outlined.GraphicEq, "Visualization", visualization, { visualMenu = true }) {
+                Icon(Icons.Outlined.ChevronRight, null)
+            }
+            if (visualMenu) ChoiceSheet("Visualization", listOf("Bars", "Dots", "Ribbon"), visualization,
+                { when (it) {
+                    "Dots" -> Icons.Outlined.Grain
+                    "Ribbon" -> Icons.Outlined.Waves
+                    else -> Icons.Outlined.GraphicEq
+                } }, { visualMenu = false }) {
+                setVisualization(it)
+                visualMenu = false
+            }
         }
         Section("Recording") {
             SettingsRow(Icons.Outlined.Smartphone, "Keep Screen On", "Keep the display awake while hosting.") {
@@ -594,18 +614,22 @@ private fun PolicyContent(title: String) {
     }
 }
 
+private val AppBarHeight = 62.dp
+
 @Composable
 internal fun Modifier.pageScroll(): Modifier {
-    val scroll = rememberScrollState()
     val background = MaterialTheme.colorScheme.background
+    // The header floats above the scroll viewport. Paint only the color fade
+    // over its content so the controls and title remain sharp.
     return drawWithCache {
-        val height = 22.dp.toPx()
-        val fade = Brush.verticalGradient(listOf(background, background.copy(alpha = 0f)), endY = height)
+        val height = (AppBarHeight + 20.dp).toPx()
+        val fade = Brush.verticalGradient(
+            0f to background, .32f to background.copy(alpha = .97f),
+            .55f to background.copy(alpha = .88f), .8f to background.copy(alpha = .32f),
+            1f to background.copy(alpha = 0f), endY = height)
         onDrawWithContent {
             drawContent()
-            if (scroll.value > 0) {
-                drawRect(fade, size = size.copy(height = height), alpha = (scroll.value / height).coerceAtMost(1f))
-            }
+            drawRect(fade, size = size.copy(height = height))
         }
-    }.verticalScroll(scroll)
+    }.verticalScroll(rememberScrollState()).padding(top = AppBarHeight + 10.dp)
 }

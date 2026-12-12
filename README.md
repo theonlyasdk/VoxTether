@@ -51,6 +51,8 @@ Approve the first connection on the phone. Choose the virtual output in VoxTethe
 | macOS | Core Audio playback to BlackHole. Follow the official BlackHole 2ch installer instructions from VoxTether. Tethering depends on CDC-NCM or Android Open Accessory support. | **BlackHole 2ch** |
 | Linux | A PipeWire/PulseAudio-compatible loopback sink and remapped source created for the active stream. | **VoxTether_Microphone** |
 
+Choose **Bars**, **Dots**, or **Ribbon** in Settings on each device. Both views show the phone input before desktop processing or mute. Each mark represents the peak of about 30 ms of audio. The ends taper for readability.
+
 Global shortcuts default to **F8** for mute, **F9** for push-to-talk, and **F10** for a recording marker. Change them in Settings. macOS requires Input Monitoring for shortcuts. Wayland requires a compositor with the Global Shortcuts portal and may show its own binding prompt. Secure desktops, protected applications, and some games may intercept shortcuts.
 
 ## How it works
