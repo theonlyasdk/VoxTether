@@ -13,7 +13,7 @@ type Snapshot = { devices: Device[]; peers: Device[]; endpoints: Endpoint[]; sel
   status: { stage: string; name: string; usb: boolean; address: string; format: Format | null; input: number; output: number;
     muted: boolean; problem: string; dsp_ms: number; jitter_ms: number; rtt_ms: number | null; };
   output_device: { format: string; buffer_ms: number; underruns: number; problem: string; };
-  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; shortcut_problem: string;
+  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean; resume_usb: boolean; shortcut_problem: string;
   recording: [number, boolean] | null; saving: boolean; recording_problem: string;
 };
 
@@ -68,8 +68,13 @@ let activeTake: Take | null = null;
 let selectedPeaks: number[] = [];
 let playbackRequest = 0;
 
-function mode(usb: boolean) {
+function mode(usb: boolean, notify = true) {
   wired = usb;
+  get("qr-panel").hidden = usb;
+  get("usb-status").hidden = !usb;
+  get<HTMLDetailsElement>("manual").open = false;
+  write("usb-status", "");
+  if (notify) void run(() => call("pairing_mode", { usb }));
   get("wifi-tab").setAttribute("aria-pressed", String(!usb));
   get("usb-tab").setAttribute("aria-pressed", String(usb));
   get("usb-help").hidden = !usb;
@@ -80,6 +85,7 @@ function mode(usb: boolean) {
 }
 
 function choose(device: Device) {
+  get<HTMLDetailsElement>("manual").open = true;
   get<HTMLInputElement>("address").value = device.address;
   selectedName = device.name;
   const paired = cache?.peers.some((peer) => peer.usb === wired && peer.address === device.address);
@@ -88,7 +94,7 @@ function choose(device: Device) {
 }
 
 function renderDevices(state: Snapshot) {
-  const current = [...state.devices, ...state.peers].filter((device) => device.usb === wired);
+  const current = [...state.devices, ...state.peers].filter((device) => device.usb === wired && device.address !== "127.0.0.1:41874");
   const devices = [...new Map(current.map((device) => [device.address, device])).values()];
   const key = JSON.stringify([wired, devices, state.peers]);
   if (key === deviceKey) return;
@@ -120,10 +126,15 @@ function renderDevices(state: Snapshot) {
 }
 
 function render(state: Snapshot) {
+  if (!cache && (state.resume_usb || state.status.usb)) mode(true, false);
   cache = state;
   renderDevices(state);
   const status = state.status;
   const streaming = status.stage === "Streaming";
+  const idle = ["Idle", "Error"].includes(status.stage);
+  get("qr-panel").hidden = wired || !idle;
+  get("usb-status").hidden = !wired || !idle;
+  get("usb-help").hidden = !wired || !idle;
   const recorded = state.recording;
   const titles: Record<string, string> = { Streaming: "You’re live", Idle: "Connect your phone", Pairing: "Approve on your phone",
     Connecting: "Connecting…", Reconnecting: "Reconnecting…", Error: "Couldn’t connect" };
@@ -131,7 +142,7 @@ function render(state: Snapshot) {
   write("status-label", streaming && status.muted ? "Muted" : status.stage);
   get("status-label").dataset.live = String(streaming && !status.muted);
   write("status-description", status.name ? `${status.name} · ${status.usb ? "USB" : "Wi-Fi"}` :
-    "Open VoxTether on your phone and start hosting.");
+    wired ? "Start USB hosting on your phone." : "Tap “Scan PC QR code” in VoxTether on your phone.");
   write("link-problem", status.problem);
   const format = status.format;
   write("format", format ? `${format.source} · ${format.rate.toLocaleString()} Hz · ${format.sample.toUpperCase()} PCM · ${format.channels} ch` : "");
@@ -165,7 +176,7 @@ function render(state: Snapshot) {
   write("record-problem", state.recording_problem);
   write("dsp-status", status.dsp_ms ? `Added suppression delay: ${status.dsp_ms} ms` : "");
   write("shortcut-status", state.shortcut_problem);
-  const next = JSON.stringify([state.audio, state.hotkeys, state.autostart]);
+  const next = JSON.stringify([state.audio, state.hotkeys, state.autostart, state.close_to_tray]);
   if (next !== controlsKey && !get("audio-controls").contains(document.activeElement)) {
     controlsKey = next;
     for (const [key, val] of Object.entries(state.audio)) {
@@ -174,7 +185,8 @@ function render(state: Snapshot) {
     }
     for (const [key, val] of Object.entries(state.hotkeys)) get<HTMLSelectElement>(`key-${key}`).value = val;
     get<HTMLInputElement>("autostart").checked = state.autostart;
-    write("gain-value", `${state.audio.gain_db} dB`);
+    get<HTMLInputElement>("close-to-tray").checked = state.close_to_tray;
+    updateSliders();
   }
 }
 function level(value: number) { return Math.sqrt(Math.min(1, Math.max(0, value))); }
@@ -334,7 +346,16 @@ get("audio-controls").onchange = () => void run(() => call("set_audio", { settin
   attack_ms: number("attack_ms"), hold_ms: number("hold_ms"), release_ms: number("release_ms"),
   suppression: checked("suppression"), strength: number("strength")
 } }));
-get("gain_db").oninput = () => write("gain-value", `${number("gain_db")} dB`);
+function updateSliders() {
+  for (const id of ["gain_db", "strength"]) {
+    const slider = get<HTMLInputElement>(id);
+    slider.style.setProperty("--fill", ((slider.valueAsNumber - +slider.min) / (+slider.max - +slider.min) * 100) + "%");
+  }
+  write("gain-value", `${number("gain_db")} dB`);
+  write("strength-value", Math.round(number("strength") * 100) + "%");
+}
+get("gain_db").oninput = get("strength").oninput = updateSliders;
+get("close-to-tray").onchange = () => void run(() => call("set_close_to_tray", { enabled: checked("close-to-tray") }));
 for (const key of ["mute", "talk", "marker"]) {
   const select = get<HTMLSelectElement>(`key-${key}`);
   for (let i = 1; i <= 12; i++) select.add(new Option(`F${i}`, `F${i}`));
@@ -376,4 +397,35 @@ get("wave").onclick = (event) => {
 get("player").ontimeupdate = draw;
 get("player").onloadedmetadata = draw;
 new ResizeObserver(draw).observe(get("wave"));
+let lastPixels = "";
+async function pollPairing() {
+  const usb = wired;
+  try {
+    if (activePage !== "connection" || !cache || !["Idle", "Error"].includes(cache.status.stage)) return;
+    const pixels = await call<string>("pairing_poll", { usb });
+    if (usb !== wired) return;
+    if (usb) { write("usb-status", pixels); return; }
+    const canvas = get<HTMLCanvasElement>("qr");
+    canvas.hidden = !pixels;
+    if (!pixels) return;
+    write("qr-caption", "Scan with VoxTether on your phone");
+    if (lastPixels === pixels) return;
+    lastPixels = pixels;
+    const side = Math.sqrt(pixels.length);
+    const scale = Math.max(3, Math.floor(210 / (side + 8)));
+    canvas.width = canvas.height = (side + 8) * scale;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#0c211a";
+    for (let i = 0; i < pixels.length; i++) {
+      if (pixels[i] === "1") ctx.fillRect((i % side + 4) * scale, (Math.floor(i / side) + 4) * scale, scale, scale);
+    }
+  } catch (e) {
+    if (wired !== usb) return;
+    if (!usb) get("qr").hidden = true;
+    write(usb ? "usb-status" : "qr-caption", String(e));
+  } finally { window.setTimeout(pollPairing, wired ? 1700 : 700); }
+}
 void refresh();
+void pollPairing();

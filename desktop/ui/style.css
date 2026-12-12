@@ -89,14 +89,36 @@ input:not([type=checkbox]):not([type=range]), select { border: 1px solid var(--b
   option:enabled:is(:hover, :focus-visible) { background: var(--alternate); }
 }
 input::placeholder { color: var(--muted); }
-input[type=checkbox], input[type=range] { accent-color: var(--accent); }
-input[type=range] { width: 100%; }
+input[type=checkbox] {
+  appearance: none; margin: 0; width: 21px; height: 21px; flex: none; cursor: pointer;
+  border: 2px solid var(--muted); border-radius: 6px; display: grid; place-items: center;
+  transition: background var(--motion), border-color var(--motion);
+}
+input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+input[type=checkbox]:checked::after {
+  content: ""; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
+  border: solid var(--on-ink); border-width: 0 2px 2px 0;
+}
+input[type=checkbox]:disabled { opacity: .5; cursor: default; }
+input[type=range] {
+  appearance: none; margin: 0; width: 100%; height: 36px; cursor: pointer;
+  background: linear-gradient(to right, var(--accent) var(--fill), var(--accent-container) var(--fill)) center / 100% 10px no-repeat;
+}
+input[type=range]::-webkit-slider-runnable-track { height: 10px; border-radius: 6px; }
+input[type=range]::-webkit-slider-thumb {
+  appearance: none; width: 7px; height: 30px; margin-top: -10px; background: var(--accent);
+  border-radius: 6px; box-shadow: 0 0 0 4px var(--surface);
+}
+input[type=range]:active::-webkit-slider-thumb { width: 5px; }
+@media (forced-colors: active) { input[type=checkbox], input[type=range] { appearance: auto; } }
 .segment { display: flex; border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 3px; }
 .segment button { flex: 1 1 0; background: transparent; border: 0; padding: 7px 10px; }
 .segment button[aria-pressed="true"] { background: var(--accent-container); }
-.setup { display: flex; gap: 12px; align-items: center; margin: 0; font-size: 14px; color: var(--muted); }
-.setup img { border-radius: 9px; image-rendering: pixelated; }
-.phones:has(.devices button) .setup, .devices:empty { display: none; }
+.setup { display: grid; justify-items: center; gap: 10px; margin: 0; text-align: center; color: var(--muted); font-size: 15px; }
+.setup canvas { max-width: 100%; height: auto; border-radius: 14px; image-rendering: pixelated; }
+summary { cursor: pointer; padding: 12px 14px; background: var(--surface); border-radius: 14px; font-weight: 550; }
+#connect-form { margin-top: 12px; }
+.devices:empty { display: none; }
 .devices { display: grid; gap: 6px; }
 .devices button, .take-list button { justify-content: flex-start; text-align: left; border-radius: 17px; }
 .button-copy { flex: 1; min-width: 0; }
@@ -138,11 +160,37 @@ dialog .actions { margin-top: var(--space-small); }
   .recording-controls.actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .settings h1 { text-align: center; margin: 12px 0; }
-.settings .form > :is(label, .setting-row, .trim) { padding: 10px 0; border-top: 2px solid var(--background); }
-.settings .form { gap: 2px; }
+.settings .card { background: transparent; padding: 0; gap: 10px; }
+.settings h2 { padding: 6px 14px 0; color: var(--accent); font-size: 16px; }
+.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px;
+}
+.settings .form > :is(label, .trim), .preferences label, #paired-list .setting-row,
+.settings .actions > button, .devices button, .take-list button {
+  background: var(--surface); min-height: 56px; padding: 12px 18px; border: 0; border-radius: 5px;
+  justify-content: flex-start; text-align: left; font-size: 16px; font-weight: 500; gap: 12px;
+}
+:is(.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list) > :first-child {
+  border-start-start-radius: 19px; border-start-end-radius: 19px;
+}
+:is(.settings .form, .settings .actions, .preferences, #paired-list, .devices, .take-list) > :is(:last-child, :has(+ .detail), :has(+ #save-hotkeys)) {
+  border-end-start-radius: 19px; border-end-end-radius: 19px;
+}
+.settings .actions button:hover, .devices button:hover, .take-list button:hover,
+.take-list button[aria-pressed=true], .preferences label:hover, .settings .toggle:hover { background: var(--accent-container); }
+.preferences label { display: flex; align-items: center; justify-content: space-between; }
+.preferences label, .toggle { cursor: pointer; }
 .settings .form > label { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
-.settings #gain_db { grid-column: 1 / -1; }
-#gain-value { text-align: right; color: var(--accent); }
+.toggle input { justify-self: end; }
+.settings input[type=range] { grid-column: 1 / -1; }
+#gain-value, #strength-value { text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+#save-hotkeys { margin-top: 10px; }
+#paired-list:empty::before { content: "No paired phones"; color: var(--muted); padding: 4px 14px; }
+.take-list button { background: var(--alternate); }
+.settings .actions .icon { color: var(--muted); width: 21px; height: 21px; }
+#page-connection > .stack { gap: 3px; }
+.output { border-radius: 5px 5px 20px 20px; }
+#page-connection .card:not(.output) { border-radius: 20px 20px 5px 5px; }
 @media (max-width: 1080px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -163,3 +211,12 @@ dialog .actions { margin-top: var(--space-small); }
 #policy-body { max-height: 65vh; overflow-y: auto; padding-right: 10px; }
 #policy-body h3 { font-size: 17px; color: var(--accent); margin: 20px 0 6px; }
 #policy-body p { line-height: 1.55; }
+
+#page-library > aside { background: transparent; }
+#page-library:has(#library-empty:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+#library-empty {
+  display: grid; justify-items: center; align-content: center; gap: 16px;
+  min-height: max(230px, calc(100dvh - 192px)); color: var(--muted); text-align: center;
+}
+#library-empty .icon { width: 52px; height: 52px; stroke-width: 1.4; color: var(--accent); }
+@media (max-width: 800px) { #library-empty { min-height: max(210px, calc(100dvh - 256px)); } }

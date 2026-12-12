@@ -49,13 +49,43 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var pendingQr: QrPairing? = null
+    private var scanMessage by mutableStateOf("")
+    private var sending by mutableStateOf(false)
+    private var showScanner by mutableStateOf(false)
+    private var cameraAllowed by mutableStateOf(false)
+    private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        cameraAllowed = it
+        if (!it) scanMessage = "Allow camera access to scan, or open a QR image."
+    }
+    private val qrImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            val result = runCatching { readQrImage(contentResolver, uri) }.getOrNull()
+            if (result == null) scanMessage = "Couldn’t read a QR code. Choose a clear screenshot."
+            else acceptQr(result)
+        }
+    }
+
+    private fun acceptQr(content: String) {
+        if (!showScanner) return
+        pendingQr = runCatching { QrPairing.parse(content) }.getOrNull()
+        if (pendingQr == null) {
+            scanMessage = "Scan the Wi-Fi code shown in VoxTether on your computer."
+            return
+        }
+        showScanner = false
+        requestHosting("Wi-Fi")
+    }
+
     private var requestedMode = "Wi-Fi"
     private var denied by mutableStateOf(false)
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         denied = requiredPermissions().any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (!denied) startHosting(requestedMode)
+        if (!denied) startHosting(requestedMode) else pendingQr = null
     }
 
     private fun requiredPermissions() = buildList {
@@ -72,7 +102,18 @@ class MainActivity : ComponentActivity() {
     private fun startHosting(mode: String) {
         denied = false
         try {
-            startForegroundService(Intent(this, HostService::class.java).putExtra("mode", mode))
+            val qr = pendingQr
+            pendingQr = null
+            if (HostService.state.value.stage != "Searching")
+                startForegroundService(Intent(this, HostService::class.java).putExtra("mode", mode))
+            if (qr != null) lifecycleScope.launch {
+                sending = true
+                scanMessage = "Contacting your computer…"
+                val success = runCatching { qr.send() }.getOrDefault(false)
+                sending = false
+                scanMessage = if (success || HostService.state.value.stage == "Idle") ""
+                    else "Computer unavailable. Check Wi-Fi and scan the latest code."
+            }
         } catch (failure: Exception) {
             HostService.state.value = HostState(stage = "Error", problem = failure.message.orEmpty())
         }
@@ -196,8 +237,9 @@ class MainActivity : ComponentActivity() {
                                         denied -> "Allow microphone and local-network access to host."
                                         state.problem.isNotBlank() -> state.problem
                                         state.client.isNotBlank() -> state.client
+                                        state.address == USB_DEBUG -> "Waiting for an authorized USB computer or USB tethering."
                                         state.address.isNotBlank() -> state.address
-                                        selected == "USB" -> "Connect a data cable and enable USB tethering."
+                                        selected == "USB" -> "Use a data cable with authorized USB debugging or USB tethering."
                                         else -> "Connect both devices to the same Wi-Fi network."
                                     }, Modifier.widthIn(max = 285.dp), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                                     if (!armed) {
@@ -206,11 +248,39 @@ class MainActivity : ComponentActivity() {
                                             Icons.Outlined.GraphicEq, { profileMenu = true },
                                             colors = ButtonDefaults.buttonColors(scheme.surface, scheme.onSurface))
                                     }
-                                    if (state.code.isNotBlank()) {
+                                    if (!armed || (selected == "Wi-Fi" && state.stage == "Searching")) {
+                                        Spacer(Modifier.height(24.dp))
+                                        Text("Pair over Wi-Fi", style = typography.titleLarge)
+                                        Text("On your PC, open VoxTether and choose Connection → Wi-Fi.",
+                                            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                        if (!sending) {
+                                            ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
+                                                scanMessage = ""
+                                                showScanner = true
+                                                cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                                if (!cameraAllowed) camera.launch(Manifest.permission.CAMERA)
+                                            }, Modifier.fillMaxWidth())
+                                            if (!armed) {
+                                                Spacer(Modifier.height(8.dp))
+                                                ActionButton("Pair manually", Icons.Outlined.Password, {
+                                                    scanMessage = ""
+                                                    mode = "Wi-Fi"
+                                                    requestHosting(mode)
+                                                }, Modifier.fillMaxWidth(),
+                                                    ButtonDefaults.buttonColors(scheme.surface, scheme.onSurface))
+                                            }
+                                        }
+                                        if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
+                                            color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                    }
+                                    if (state.code.isNotBlank() && state.address != USB_DEBUG) {
                                         Spacer(Modifier.height(20.dp))
                                         Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
                                             Column(Modifier.padding(16.dp)) {
                                                 Text("Pairing code", style = typography.labelLarge)
+                                                Text("On your PC, choose Pair manually and enter this code.",
+                                                    color = scheme.onSurfaceVariant)
                                                 Spacer(Modifier.height(8.dp))
                                                 Text(state.code)
                                                 Spacer(Modifier.height(8.dp))
@@ -238,7 +308,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
-                                if (selected == "USB" && state.address.isBlank()) {
+                                if (selected == "USB" && (state.address.isBlank() || state.address == USB_DEBUG) && state.client.isEmpty()) {
                                     val accessory = voxAccessory()
                                     val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
                                     ActionButton(
@@ -275,6 +345,10 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+                if (showScanner && state.pairing.isEmpty() && state.client.isBlank()) {
+                    ScannerDialog(cameraAllowed, scanMessage, ::acceptQr,
+                        { qrImage.launch("image/*") }, { showScanner = false; scanMessage = "" })
                 }
                 if (profileMenu && state.pairing.isEmpty()) {
                     QualitySheet(profile, prefs.getBoolean("mono", false), state.format,

@@ -9,6 +9,7 @@ mod audio;
 mod containers;
 mod discovery;
 mod noise;
+mod pairing;
 mod protocol;
 mod recording;
 mod session;
@@ -34,6 +35,58 @@ fn reply<T>(value: Result<T>) -> Reply<T> {
 #[tauri::command]
 fn snapshot(app: State<App>) -> session::Snapshot {
     app.snapshot()
+}
+
+#[tauri::command]
+fn set_close_to_tray(app: State<App>, enabled: bool) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.close_to_tray = enabled))
+}
+
+#[tauri::command]
+fn pairing_mode(app: State<App>, usb: bool) {
+    let switching = {
+        let status = app.0.status.lock().unwrap();
+        status.usb != usb && matches!(status.stage, "Connecting" | "Reconnecting" | "Pairing")
+    };
+    if switching {
+        let _ = app.close_link(true);
+    }
+    *app.0.auto_usb.lock().unwrap() = usb;
+    *app.0.invite.lock().unwrap() = None;
+}
+
+#[tauri::command]
+async fn pairing_poll(app: State<'_, App>, usb: bool) -> Reply<String> {
+    let idle = || matches!(app.0.status.lock().unwrap().stage, "Idle" | "Error");
+    if !idle() {
+        return Ok(String::new());
+    }
+    if !usb {
+        return reply(pairing::wifi(&app));
+    }
+    let generation = *app.0.cancel.borrow();
+    if !*app.0.auto_usb.lock().unwrap() {
+        return Ok("Select USB again to resume automatic pairing.".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(pairing::probe)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (address, code) = reply(result)?;
+    if *app.0.cancel.borrow() != generation || !idle() || !*app.0.auto_usb.lock().unwrap() {
+        return Ok(String::new());
+    }
+    let (pin, _) = reply(protocol::pairing_code(&code))?;
+    let known = app
+        .0
+        .prefs
+        .lock()
+        .unwrap()
+        .peers
+        .iter()
+        .any(|p| p.usb && p.address == address && p.pin == pin);
+    *app.0.auto_usb.lock().unwrap() = false;
+    reply(app.launch_link(address, "USB phone".into(), true, (!known).then_some(code)))?;
+    Ok(String::new())
 }
 
 #[tauri::command]
@@ -379,6 +432,18 @@ fn open_link(destination: String) -> Reply<()> {
     open::that(url).map_err(|error| error.to_string())
 }
 
+fn quit_app(handle: &tauri::AppHandle) {
+    let state = handle.state::<App>();
+    let _ = state.close_link(false);
+    if let Some(writer) = state.0.recording.lock().unwrap().take() {
+        let _ = writer.stop();
+    }
+    while *state.0.saving.lock().unwrap() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    handle.exit(0);
+}
+
 fn main() {
     if let Err(error) = entry() {
         eprintln!("{error:#}");
@@ -409,6 +474,9 @@ fn entry() -> Result<()> {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            pairing_mode,
+            pairing_poll,
+            set_close_to_tray,
             connect,
             disconnect,
             forget,
@@ -485,15 +553,7 @@ fn entry() -> Result<()> {
                         "disconnect" => {
                             let _ = state.close_link(true);
                         }
-                        "quit" => {
-                            if let Some(writer) = state.0.recording.lock().unwrap().take() {
-                                let _ = writer.stop();
-                            }
-                            while *state.0.saving.lock().unwrap() {
-                                std::thread::sleep(Duration::from_millis(50));
-                            }
-                            handle.exit(0);
-                        }
+                        "quit" => quit_app(handle),
                         _ => {}
                     }
                 })
@@ -518,8 +578,13 @@ fn entry() -> Result<()> {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                let state = window.state::<App>();
+                if state.0.prefs.lock().unwrap().close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    quit_app(window.app_handle());
+                }
             }
         })
         .run(tauri::generate_context!())?;

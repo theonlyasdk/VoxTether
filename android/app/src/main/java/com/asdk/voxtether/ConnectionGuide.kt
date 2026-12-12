@@ -46,7 +46,7 @@ internal fun ConnectionGuide(mode: String, networkSettings: () -> Unit, back: ()
         Spacer(Modifier.height(10.dp))
         if (usb) {
             GuideStep(Icons.Outlined.Cable, "Plug in your phone",
-                "Use a USB data cable and turn on USB tethering in Android settings.")
+                "Use a data cable. If this computer is authorized for USB debugging and has ADB, VoxTether connects automatically. Otherwise enable USB tethering.")
             FilledTonalButton(networkSettings, Modifier.fillMaxWidth().padding(start = 54.dp)) {
                 Icon(Icons.Outlined.Settings, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -60,7 +60,8 @@ internal fun ConnectionGuide(mode: String, networkSettings: () -> Unit, back: ()
         GuideStep(Icons.Outlined.MicNone, "Start hosting",
             "Choose $transport in VoxTether on both devices. Tap Start hosting on your phone and allow microphone access.")
         GuideStep(Icons.Outlined.Laptop, "Pair your computer",
-            "Select your phone on the desktop or enter its address. Enter the pairing code, click Connect, then approve on your phone.")
+            if (usb) "Approve the first connection on your phone. For tethering, select your phone on the desktop and enter its code."
+            else "Tap Scan PC QR code and point your camera at the computer’s Wi-Fi code. Approve the connection on your phone.")
         GuideStep(Icons.Outlined.GraphicEq, "Check your sound",
             "Speak and watch the waveform. In your call app, choose the input listed under Virtual microphone on the desktop.")
         Button(back, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 50.dp)) {

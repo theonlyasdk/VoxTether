@@ -144,9 +144,9 @@ class HostService : Service() {
                 if (mode == "Wi-Fi") advertise()
                 try {
                     while (running && address(mode) == address) {
-                        state.value = HostState("Searching", mode, if (address.isLoopbackAddress) "USB accessory" else "${address.hostAddress}:$PORT",
+                        state.value = HostState("Searching", mode, if (address.isLoopbackAddress) (if (voxAccessory() == null) USB_DEBUG else "USB accessory") else "${address.hostAddress}:$PORT",
                             encode(pin + secret))
-                        if (address.isLoopbackAddress) {
+                        if (address.isLoopbackAddress && voxAccessory() != null && accessoryRelay == null) {
                             val accessory = voxAccessory() ?: break
                             accessoryRelay = AccessoryRelay(this, accessory, address, PORT).also { it.start() }
                         }
@@ -224,8 +224,10 @@ class HostService : Service() {
             .filter { it.name.matches(Regex("(usb|rndis|ncm)\\d+")) && it.isUp }
             .flatMap { it.inetAddresses.toList().asSequence() }.filterIsInstance<Inet4Address>().firstOrNull()
         if (tether != null) return tether
-        return if (voxAccessory()?.let(::hasAccessoryAccess) == true)
-            java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)) as Inet4Address else null
+        // Android hides ADB_ENABLED from ordinary apps. Listen only on loopback
+        // until a tether interface appears. ADB itself enforces authorization.
+        if (voxAccessory()?.let(::hasAccessoryAccess) == false) return null
+        return java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)) as Inet4Address
     }
 
     private fun advertise() {

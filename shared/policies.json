@@ -6,7 +6,7 @@
     ],
     [
       "Local discovery and pairing",
-      "While hosting over Wi-Fi, your phone advertises its model and connection address to devices on the local network. First-time pairing requires a code and approval on your phone. Keep the code private. If you copy it, it also goes to your system clipboard."
+      "While hosting over Wi-Fi, your phone advertises its model and connection address to devices on the local network. The QR scanner processes camera frames or a selected image on your phone. It sends an encrypted pairing code to the desktop. During USB hosting, an authorized ADB shell can request the temporary code. First-time pairing requires your approval on the phone. Keep the code private. If you copy it, it also goes to your system clipboard."
     ],
     [
       "What travels between devices",

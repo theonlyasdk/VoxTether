@@ -113,21 +113,24 @@
           <button type="button" id="wifi-tab" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#wifi-icon"/></svg>Wi-Fi</button>
           <button type="button" id="usb-tab" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>USB</button>
         </div>
-        <h2>Phones</h2>
-        <figure class="setup">
-          <img src="setup.png" alt="VoxTether connection instructions" width="114" height="114">
-          <figcaption>Scan for setup steps</figcaption>
+        <figure class="setup" id="qr-panel">
+          <canvas hidden id="qr" role="img" aria-label="Temporary Wi-Fi pairing code"></canvas>
+          <figcaption id="qr-caption">Preparing a pairing code…</figcaption>
         </figure>
         <div id="devices" class="devices"></div>
+        <p class="detail" id="usb-status" hidden></p>
         <div id="usb-help" class="form" hidden>
-          <p class="detail">Connect a data cable, enable USB tethering in Android settings, then start hosting in USB mode.</p>
+          <p class="detail">Start hosting in USB mode. Connect a data cable and authorize USB debugging, or use USB tethering.</p>
           <button id="usb-accessory" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>Set up USB accessory</button>
         </div>
+        <details id="manual">
+        <summary>Pair manually</summary>
         <form id="connect-form" class="form">
           <label>Phone address<input id="address" placeholder="192.168.1.24:41873" spellcheck="false" required></label>
           <label>Pairing code<input id="pair-code" type="password" placeholder="From the phone" autocomplete="off" spellcheck="false"></label>
           <button id="link-button" class="primary"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>Connect</button>
         </form>
+        </details>
       </aside>
   </header>
   <main>
@@ -173,7 +176,11 @@
     <section id="page-library" class="grid" aria-label="Recording library" hidden>
       <aside class="card">
         <div class="row split"><h2>Recordings</h2><button id="refresh-library" class="compact"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>Refresh</button></div>
-        <div id="takes" class="take-list"></div><p id="library-empty" class="detail">Your saved recordings will appear here.</p>
+        <div id="takes" class="take-list"></div>
+        <div id="library-empty">
+          <svg class="icon" aria-hidden="true"><use href="#record-icon"/></svg>
+          <p>Your saved recordings will appear here.</p>
+        </div>
       </aside>
       <article id="take-details" class="card playback" hidden>
         <h1 id="take-name">Recording</h1>
@@ -207,15 +214,15 @@
         <div class="form" id="audio-controls">
           <label>Mode<select id="mode"><option value="live">Always live</option><option value="toggle">Mute toggle</option><option value="push_to_talk">Push-to-talk</option></select></label>
           <label>Gain <span id="gain-value">0 dB</span><input id="gain_db" type="range" min="-24" max="24" value="0"></label>
-          <div class="setting-row"><h3>Noise gate</h3><label><input id="gate" type="checkbox"> Enable</label></div>
+          <label class="toggle">Noise gate<input id="gate" type="checkbox"></label>
           <label>Threshold (dB)<input id="threshold_db" type="number" min="-90" max="0" value="-45"></label>
           <div class="row wrap trim">
             <label>Attack (ms)<input id="attack_ms" type="number" min="1" max="1000" value="5"></label>
             <label>Hold (ms)<input id="hold_ms" type="number" min="0" max="2000" value="80"></label>
             <label>Release (ms)<input id="release_ms" type="number" min="1" max="3000" value="120"></label>
           </div>
-          <div class="setting-row"><h3>Noise suppression</h3><label><input id="suppression" type="checkbox"> Enable</label></div>
-          <label>Suppression strength<input id="strength" type="range" min="0" max="1" step=".05" value=".6"></label>
+          <label class="toggle">Noise suppression<input id="suppression" type="checkbox"></label>
+          <label>Suppression strength<span id="strength-value"></span><input id="strength" type="range" min="0" max="1" step=".05" value=".6"></label>
           <p id="dsp-status" class="detail"></p>
         </div>
       </section>
@@ -229,7 +236,13 @@
           <p id="shortcut-status" class="detail"></p>
         </div>
       </section>
-      <section class="card stack"><h2>Startup</h2><label class="row"><input id="autostart" type="checkbox"> Start VoxTether at login</label></section>
+      <section class="card stack">
+        <h2>Desktop</h2>
+        <div class="preferences">
+          <label>Start VoxTether at login<input id="autostart" type="checkbox"></label>
+          <label>Close to tray<input id="close-to-tray" type="checkbox"></label>
+        </div>
+      </section>
       <section class="card stack"><h2>Paired phones</h2><div id="paired-list"></div></section>
       <section class="card stack">
         <h2>Credits</h2>

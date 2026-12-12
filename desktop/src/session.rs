@@ -28,6 +28,7 @@ pub struct Preferences {
     pub audio: audio::Settings,
     pub hotkeys: crate::shortcuts::Hotkeys,
     pub autostart: bool,
+    pub close_to_tray: bool,
 }
 
 impl Default for Preferences {
@@ -40,6 +41,7 @@ impl Default for Preferences {
             audio: audio::Settings::default(),
             hotkeys: crate::shortcuts::Hotkeys::default(),
             autostart: false,
+            close_to_tray: true,
         }
     }
 }
@@ -97,11 +99,14 @@ pub struct Inner {
     pub recording_problem: Mutex<String>,
     pub manual_mute: Mutex<bool>,
     pub ptt_held: Mutex<bool>,
+    pub invite: Mutex<Option<crate::pairing::Invite>>,
+    pub auto_usb: Mutex<bool>,
     pub cancel: watch::Sender<u64>,
 }
 
 #[derive(Serialize)]
 pub struct Snapshot {
+    pub resume_usb: bool,
     pub devices: Vec<Device>,
     pub peers: Vec<Device>,
     pub endpoints: Vec<Endpoint>,
@@ -112,6 +117,7 @@ pub struct Snapshot {
     pub hotkeys: crate::shortcuts::Hotkeys,
     pub shortcut_problem: String,
     pub autostart: bool,
+    pub close_to_tray: bool,
     pub recording: Option<(f64, bool)>,
     pub saving: bool,
     pub recording_problem: String,
@@ -165,6 +171,8 @@ impl App {
             recording_problem: Mutex::new(recovery),
             manual_mute: Mutex::default(),
             ptt_held: Mutex::default(),
+            invite: Mutex::default(),
+            auto_usb: Mutex::default(),
             cancel: watch::channel(0).0,
         }));
         let weak = Arc::downgrade(&app.0);
@@ -205,6 +213,7 @@ impl App {
         let mut status = self.0.status.lock().unwrap().clone();
         status.muted = self.muted(prefs.audio.mode);
         Snapshot {
+            resume_usb: *self.0.auto_usb.lock().unwrap(),
             devices,
             peers,
             endpoints,
@@ -215,6 +224,7 @@ impl App {
             hotkeys: prefs.hotkeys,
             shortcut_problem: crate::shortcuts::limitation(),
             autostart: prefs.autostart,
+            close_to_tray: prefs.close_to_tray,
             recording: self
                 .0
                 .recording
@@ -292,6 +302,9 @@ impl App {
     }
 
     pub fn close_link(&self, forget_resume: bool) -> Result<()> {
+        if forget_resume {
+            *self.0.auto_usb.lock().unwrap() = false;
+        }
         self.0.cancel.send_modify(|generation| *generation += 1);
         *self.0.status.lock().unwrap() = Status::default();
         *self.0.device_output.lock().unwrap() = Arc::default();
@@ -332,6 +345,7 @@ impl App {
             }
         };
         self.close_link(false)?;
+        *self.0.invite.lock().unwrap() = None;
         let state = self.clone();
         let mut cancel = self.0.cancel.subscribe();
         cancel.borrow_and_update();
@@ -351,6 +365,10 @@ impl App {
             .iter()
             .find(|peer| Some(peer.address.as_str()) == prefs.last_peer.as_deref())
         {
+            if peer.address == crate::pairing::USB {
+                *self.0.auto_usb.lock().unwrap() = true;
+                return;
+            }
             let _ = self.launch_link(peer.address.clone(), peer.name.clone(), peer.usb, None);
         }
     }
@@ -404,6 +422,19 @@ impl App {
                 let actual = relay.as_ref().map_or(endpoint, |relay| relay.address);
                 #[cfg(not(target_os = "macos"))]
                 let actual = endpoint;
+                let forward = if usb && endpoint.to_string() == crate::pairing::USB {
+                    match tauri::async_runtime::spawn_blocking(crate::pairing::Forward::open).await
+                    {
+                        Ok(Ok(tunnel)) => Some(tunnel),
+                        _ => {
+                            error = anyhow::anyhow!("Reconnect your authorized USB phone.");
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let actual = forward.as_ref().map_or(actual, |tunnel| tunnel.0);
                 match protocol::connect(actual, bind, credential.pin).await {
                     Ok(mut stream) => {
                         let id = self.0.prefs.lock().unwrap().id.clone();
@@ -431,8 +462,17 @@ impl App {
                                 };
                                 if let Err(failure) = self.persist(|prefs| {
                                     prefs.peers.retain(|stored| {
-                                        stored.pin != peer.pin || stored.usb != peer.usb
+                                        stored.usb != peer.usb
+                                            || (stored.pin != peer.pin
+                                                && stored.address != peer.address)
                                     });
+                                    for stored in prefs
+                                        .peers
+                                        .iter_mut()
+                                        .filter(|stored| stored.pin == peer.pin)
+                                    {
+                                        stored.token.clone_from(&peer.token);
+                                    }
                                     prefs.peers.push(peer);
                                     prefs.last_peer = Some(address);
                                 }) {
@@ -448,6 +488,16 @@ impl App {
                                 break;
                             }
                             Err(failure) => {
+                                if endpoint.to_string() == crate::pairing::USB
+                                    && !credential.pairing
+                                {
+                                    *self.0.status.lock().unwrap() = Status {
+                                        stage: "Error", usb, address: endpoint.to_string(),
+                                        problem: "USB authentication failed. Forget the phone in Settings, then select USB again.".into(),
+                                        ..Status::default()
+                                    };
+                                    return;
+                                }
                                 error = failure;
                             }
                         }
@@ -486,6 +536,9 @@ impl App {
         name: &str,
     ) -> Vec<(SocketAddr, Option<SocketAddr>)> {
         if usb {
+            if original.to_string() == crate::pairing::USB {
+                return vec![(original, None)];
+            }
             #[cfg(target_os = "macos")]
             if original == crate::accessory_mac::ADDRESS {
                 return vec![(original, None)];

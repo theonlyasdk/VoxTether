@@ -32,9 +32,18 @@ cargo run --locked
 
 ## Connect and choose the microphone
 
-1. Open the phone app, choose Wi-Fi or USB, and tap **Start hosting**. Use the same local network for Wi-Fi. For USB, connect a data cable and enable Android USB tethering. On macOS, use the desktop’s **Set up USB accessory** action with compatible phones when native tethering is unavailable.
-2. On the computer, choose the discovered phone or enter its address. Enter the phone’s pairing code, tap **Connect**, and approve the request on the phone. Keep hosting enabled for automatic reconnect.
-3. Choose the virtual output in VoxTether and the corresponding microphone in your call or recording app.
+| Connection | On the computer | On the phone |
+| --- | --- | --- |
+| Wi-Fi | Open **Connection → Wi-Fi**. | Join the same network, tap **Scan PC QR code**, and scan the code on the computer. |
+| USB debugging | Install Android SDK Platform-Tools, make `adb` available on your PATH, and choose **USB**. | Connect one phone by data cable, authorize debugging for this computer, choose **USB**, and tap **Start hosting**. |
+| Manual | Choose the discovered phone or open **Pair manually**. Enter the phone’s code and click **Connect**. | Tap **Pair manually** for Wi-Fi. For USB tethering, enable tethering, select **USB**, and tap **Start hosting**. |
+
+Approve the first connection on the phone. Choose the virtual output in VoxTether and the corresponding microphone in your call or recording app.
+
+> [!NOTE]
+> QR codes refresh every two minutes. If your network blocks discovery, use manual pairing. On compatible Macs, **Set up USB accessory** is another option.
+>
+> **Settings → Desktop → Close to tray** keeps VoxTether running when you close the window. Turn it off to quit on close.
 
 | Desktop | What VoxTether uses | What to select in other apps |
 | --- | --- | --- |
@@ -51,7 +60,7 @@ Global shortcuts default to **F8** for mute, **F9** for push-to-talk, and **F10*
 ### Connecting the devices
 
 1. **Discovery.** On Wi-Fi, the phone announces itself using mDNS. You can also enter its address manually. USB tethering carries the same traffic over a cable.
-2. **Pairing.** The code lets the desktop verify the phone’s certificate and prove it has the single-use secret. Approving the desktop gives it a credential you can revoke in Settings.
+2. **Pairing.** A QR scan sends the phone’s pairing code in an AES-GCM encrypted UDP packet to the desktop. With USB debugging, the authorized ADB shell reads the code and forwards a temporary local port. The code lets the desktop verify the phone’s certificate and prove it has the single-use secret. Approving the desktop gives it a credential you can revoke in Settings.
 3. **Streaming.** The phone sends uncompressed audio samples (PCM) over TLS 1.3 on TCP port `41873`. On compatible Macs, USB accessory mode carries the encrypted stream over USB bulk endpoints.
 
 ### Where the audio goes
@@ -101,6 +110,7 @@ See [verification results](docs/verification.md) for the tested hardware, measur
 ## Credits
 
 - Created by [theonlyasdk](https://github.com/theonlyasdk).
+- QR scanning uses [ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded).
 - Desktop icons by [Lucide](https://lucide.dev/).
 - Typography by Instrument, using Instrument Sans and Instrument Serif.
 
