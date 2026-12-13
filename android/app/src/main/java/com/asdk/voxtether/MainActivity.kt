@@ -2,8 +2,6 @@ package com.asdk.voxtether
 
 import android.Manifest
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,11 +15,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -35,6 +48,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,10 +68,13 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var pendingQrRaw: String? = null
     private var pendingQr: QrPairing? = null
     private var scanMessage by mutableStateOf("")
     private var sending by mutableStateOf(false)
     private var showScanner by mutableStateOf(false)
+    private var qrFlow by mutableStateOf(false)
+    private var openScannerAfterPermissions by mutableStateOf(false)
     private var cameraAllowed by mutableStateOf(false)
     private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         cameraAllowed = it
@@ -71,13 +88,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openScanner() {
+        scanMessage = ""
+        showScanner = true
+        cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (!cameraAllowed) camera.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun requestScan() {
+        scanMessage = ""
+        requestedMode = "Wi-Fi"
+        val missing = requiredPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            openScannerAfterPermissions = false
+            openScanner()
+        } else {
+            openScannerAfterPermissions = true
+            permissions.launch(missing.toTypedArray())
+        }
+    }
+
     private fun acceptQr(content: String) {
         if (!showScanner) return
-        pendingQr = runCatching { QrPairing.parse(content) }.getOrNull()
-        if (pendingQr == null) {
+        val parsed = runCatching { QrPairing.parse(content) }.getOrNull()
+        if (parsed == null) {
             scanMessage = "Scan the Wi-Fi code shown in VoxTether on your computer."
             return
         }
+        pendingQrRaw = content
+        pendingQr = parsed
+        qrFlow = true
         showScanner = false
         requestHosting("Wi-Fi")
     }
@@ -86,7 +126,15 @@ class MainActivity : ComponentActivity() {
     private var denied by mutableStateOf(false)
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         denied = requiredPermissions().any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (!denied) startHosting(requestedMode) else pendingQr = null
+        if (!denied) {
+            if (openScannerAfterPermissions && pendingQr == null) {
+                openScannerAfterPermissions = false
+                openScanner()
+            } else {
+                openScannerAfterPermissions = false
+                startHosting(requestedMode)
+            }
+        }
     }
 
     private fun requiredPermissions() = buildList {
@@ -105,13 +153,15 @@ class MainActivity : ComponentActivity() {
         try {
             val qr = pendingQr
             pendingQr = null
-            if (HostService.state.value.stage != "Searching")
+            pendingQrRaw = null
+            if (HostService.state.value.stage != "Searching" || HostService.state.value.mode != mode)
                 startForegroundService(Intent(this, HostService::class.java).putExtra("mode", mode))
             if (qr != null) lifecycleScope.launch {
                 sending = true
                 scanMessage = "Contacting your computer…"
-                val success = runCatching { qr.send() }.getOrDefault(false)
+                val success = runCatching { qr.send(applicationContext) }.getOrDefault(false)
                 sending = false
+                if (success) qrFlow = false
                 scanMessage = if (success || HostService.state.value.stage == "Idle") ""
                     else "Computer unavailable. Check Wi-Fi and scan the latest code."
             }
@@ -124,27 +174,75 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, HostService::class.java).setAction(action))
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingQrRaw", pendingQrRaw)
+        outState.putBoolean("openScannerAfterPermissions", openScannerAfterPermissions)
+        outState.putString("requestedMode", requestedMode)
+        outState.putBoolean("qrFlow", qrFlow)
+        outState.putBoolean("showScanner", showScanner)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingQrRaw = savedInstanceState.getString("pendingQrRaw")
+            pendingQr = pendingQrRaw?.let { runCatching { QrPairing.parse(it) }.getOrNull() }
+            openScannerAfterPermissions = savedInstanceState.getBoolean("openScannerAfterPermissions", false)
+            requestedMode = savedInstanceState.getString("requestedMode", "Wi-Fi")
+            qrFlow = savedInstanceState.getBoolean("qrFlow", false)
+            showScanner = savedInstanceState.getBoolean("showScanner", false)
+            cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        }
         enableEdgeToEdge()
         val tokens = JSONObject(assets.open("tokens.json").bufferedReader().use { it.readText() })
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val peerPrefs = getSharedPreferences("peers", Context.MODE_PRIVATE)
         setContent {
             val state by HostService.state.collectAsState()
-            var mode by remember { mutableStateOf(if (voxAccessory() != null) "USB" else prefs.getString("mode", "Wi-Fi") ?: "Wi-Fi") }
+            var mode by remember {
+                mutableStateOf(
+                    if (voxAccessory() != null || hasUsbTether()) "USB"
+                    else prefs.getString("mode", "Wi-Fi") ?: "Wi-Fi",
+                )
+            }
             var profile by remember { mutableStateOf(prefs.getString("profile", "Maximum")!!) }
             var visualization by remember { mutableStateOf(prefs.getString("visualization", "Bars")!!) }
-            DisposableEffect(prefs) {
+            var hasPairedPeers by remember { mutableStateOf(peerPrefs.all.isNotEmpty()) }
+            var autoHost by remember { mutableStateOf(prefs.getBoolean("auto_host", true)) }
+            var autoHostAttempted by rememberSaveable { mutableStateOf(false) }
+            DisposableEffect(prefs, peerPrefs) {
                 val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { source, key ->
                     if (key == "visualization") visualization = source.getString(key, "Bars")!!
                 }
+                val peerListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { source, _ ->
+                    hasPairedPeers = source.all.isNotEmpty()
+                }
                 prefs.registerOnSharedPreferenceChangeListener(listener)
-                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+                peerPrefs.registerOnSharedPreferenceChangeListener(peerListener)
+                onDispose {
+                    prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                    peerPrefs.unregisterOnSharedPreferenceChangeListener(peerListener)
+                }
             }
             var profileMenu by remember { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
+            var showUsbHelp by remember { mutableStateOf(false) }
             var keepScreen by remember { mutableStateOf(prefs.getBoolean("keep", false)) }
             val armed = state.stage in listOf("Searching", "Connected", "Streaming")
+            LaunchedEffect(state.stage, state.address) {
+                hasPairedPeers = peerPrefs.all.isNotEmpty()
+                if (!armed && !sending) qrFlow = false
+                if (!armed || state.address != USB_DEBUG) showUsbHelp = false
+            }
+            LaunchedEffect(hasPairedPeers, autoHost, state.stage, mode, showScanner, qrFlow) {
+                if (hasPairedPeers && autoHost && !autoHostAttempted && state.stage == "Idle" &&
+                    !showScanner && !qrFlow &&
+                    requiredPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+                    autoHostAttempted = true
+                    startHosting(mode)
+                }
+            }
             SideEffect {
                 if (keepScreen && armed) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -192,7 +290,10 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(horizontal = padding)) {
                             Column(Modifier.fillMaxSize()) {
                                 if (page == "Settings") {
-                                    SettingsContent(prefs, state, keepScreen, { keepScreen = it }, open, armed, profile, visualization, {
+                                    SettingsContent(prefs, state, keepScreen, { keepScreen = it }, autoHost, {
+                                        autoHost = it
+                                        prefs.edit().putBoolean("auto_host", it).apply()
+                                    }, { hasPairedPeers = peerPrefs.all.isNotEmpty() }, open, armed, profile, visualization, {
                                         visualization = it
                                         prefs.edit().putString("visualization", it).putBoolean("stylePending", true).apply()
                                     }) { profileMenu = true }
@@ -208,6 +309,13 @@ class MainActivity : ComponentActivity() {
                                             { menu = false }) {
                                             mode = it
                                             prefs.edit().putString("mode", it).apply()
+                                            if (it == "USB") {
+                                                openScannerAfterPermissions = false
+                                                pendingQr = null
+                                                pendingQrRaw = null
+                                                qrFlow = false
+                                                HostService.clearQrAutoApprove()
+                                            }
                                             menu = false
                                         }
                                     }
@@ -243,44 +351,27 @@ class MainActivity : ComponentActivity() {
                                                 Icons.Outlined.GraphicEq, { profileMenu = true },
                                                 colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
                                         }
-                                        if (!armed || (selected == "Wi-Fi" && state.stage == "Searching")) {
+                                        if (selected == "Wi-Fi" && (!armed || state.stage == "Searching")) {
                                             Spacer(Modifier.height(8.dp))
                                             if (!sending) {
-                                                ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
-                                                    scanMessage = ""
-                                                    showScanner = true
-                                                    cameraAllowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                                                    if (!cameraAllowed) camera.launch(Manifest.permission.CAMERA)
-                                                }, colors = ButtonDefaults.filledTonalButtonColors())
-                                                if (!armed) {
-                                                    Spacer(Modifier.height(8.dp))
-                                                    ActionButton("Pair manually", Icons.Outlined.Password, {
+                                                if (!armed && !hasPairedPeers) {
+                                                    ActionButton("Start hosting", Icons.Outlined.Mic, {
                                                         scanMessage = ""
+                                                        openScannerAfterPermissions = false
+                                                        pendingQr = null
+                                                        pendingQrRaw = null
+                                                        qrFlow = false
                                                         mode = "Wi-Fi"
-                                                        requestHosting(mode)
-                                                    }, Modifier.fillMaxWidth(),
-                                                        ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
+                                                        requestHosting("Wi-Fi")
+                                                    }, colors = ButtonDefaults.filledTonalButtonColors())
+                                                } else {
+                                                    ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
+                                                        requestScan()
+                                                    }, colors = ButtonDefaults.filledTonalButtonColors())
                                                 }
                                             }
                                             if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
                                                 color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                        }
-                                        if (!sending && state.code.isNotBlank() && state.address != USB_DEBUG) {
-                                            Spacer(Modifier.height(20.dp))
-                                            Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
-                                                Column(Modifier.padding(16.dp)) {
-                                                    Text("Pairing code", style = typography.labelLarge)
-                                                    Text("On your PC, choose Pair manually and enter this code.",
-                                                        color = scheme.onSurfaceVariant)
-                                                    Spacer(Modifier.height(8.dp))
-                                                    Text(state.code)
-                                                    Spacer(Modifier.height(8.dp))
-                                                    ActionButton("Copy code", Icons.Outlined.ContentCopy, {
-                                                        getSystemService(ClipboardManager::class.java)
-                                                            .setPrimaryClip(ClipData.newPlainText("VoxTether pairing code", state.code))
-                                                    }, Modifier.fillMaxWidth())
-                                                }
-                                            }
                                         }
                                         state.format?.let {
                                             Spacer(Modifier.height(20.dp))
@@ -302,33 +393,120 @@ class MainActivity : ComponentActivity() {
                                     if (selected == "USB" && (armed || voxAccessory() != null) && (state.address.isBlank() || state.address == USB_DEBUG) && state.client.isEmpty()) {
                                         val accessory = voxAccessory()
                                         val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
-                                        ActionButton(
-                                            if (needsAccess) "Allow USB accessory" else "Open USB settings",
-                                            Icons.Outlined.Usb,
-                                            {
-                                                if (needsAccess) {
+                                        if (needsAccess) {
+                                            ActionButton(
+                                                "Allow USB accessory",
+                                                Icons.Outlined.Usb,
+                                                {
                                                     val result = PendingIntent.getBroadcast(this@MainActivity, 8,
                                                         Intent("com.asdk.voxtether.ACCESSORY_PERMISSION").setPackage(packageName),
                                                         PendingIntent.FLAG_IMMUTABLE)
                                                     getSystemService(UsbManager::class.java).requestPermission(accessory, result)
-                                                } else openTethering()
-                                            }, Modifier.fillMaxWidth(),
-                                        )
+                                                }, Modifier.fillMaxWidth(),
+                                            )
+                                        } else if (state.address == USB_DEBUG) {
+                                            if (!showUsbHelp) {
+                                                ActionButton("USB troubleshooting", Icons.AutoMirrored.Outlined.HelpOutline,
+                                                    { showUsbHelp = true }, Modifier.fillMaxWidth(),
+                                                    ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
+                                            } else {
+                                                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Text("Use USB tethering if this computer doesn’t have ADB.",
+                                                        color = scheme.onSurfaceVariant, style = typography.labelLarge,
+                                                        textAlign = TextAlign.Center)
+                                                    Spacer(Modifier.height(6.dp))
+                                                    ActionButton("Open USB settings", Icons.Outlined.Usb, { openTethering() },
+                                                        Modifier.fillMaxWidth())
+                                                }
+                                            }
+                                        } else {
+                                            ActionButton("Open USB settings", Icons.Outlined.Usb, { openTethering() },
+                                                Modifier.fillMaxWidth())
+                                        }
                                     }
                                     Surface(shape = RoundedCornerShape(100.dp), color = scheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                                        Row(Modifier.padding(7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        Row(Modifier.padding(7.dp).animateContentSize(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically) {
-                                            val transport = if (selected == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
-                                            if (armed) {
-                                                Icon(transport, selected, Modifier.padding(horizontal = 14.dp))
-                                            } else {
-                                                ActionButton(selected, transport, { menu = true }, Modifier.weight(0.8f))
+                                            Box(
+                                                modifier = if (armed) Modifier else Modifier.weight(0.8f),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                AnimatedContent(
+                                                    targetState = armed to selected,
+                                                    transitionSpec = {
+                                                        (fadeIn(tween(180)) + scaleIn(
+                                                            initialScale = 0.88f,
+                                                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                                        )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.88f))
+                                                            .using(SizeTransform(clip = false))
+                                                    },
+                                                    label = "dockTransport",
+                                                ) { (isArmed, modeLabel) ->
+                                                    val transport = if (modeLabel == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
+                                                    if (isArmed) {
+                                                        val iconInteraction = remember { MutableInteractionSource() }
+                                                        val iconPressed by iconInteraction.collectIsPressedAsState()
+                                                        val iconScale by animateFloatAsState(
+                                                            targetValue = if (iconPressed) 0.84f else 1f,
+                                                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                                            label = "dockTransportIconScale",
+                                                        )
+                                                        Icon(
+                                                            transport,
+                                                            modeLabel,
+                                                            Modifier
+                                                                .graphicsLayer {
+                                                                    scaleX = iconScale
+                                                                    scaleY = iconScale
+                                                                }
+                                                                .clickable(
+                                                                    interactionSource = iconInteraction,
+                                                                    indication = null,
+                                                                    onClick = {},
+                                                                )
+                                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                        )
+                                                    } else {
+                                                        ActionButton(modeLabel, transport, { menu = true }, Modifier.fillMaxWidth())
+                                                    }
+                                                }
                                             }
                                             ActionButton(
-                                                when { armed -> "Stop hosting"; denied -> "Allow access"; else -> "Start hosting" },
-                                                when { armed -> Icons.Outlined.Stop; denied -> Icons.Outlined.LockOpen; else -> Icons.Outlined.Mic },
-                                                { scanMessage = ""; if (armed) command(HostService.STOP) else requestHosting(selected) },
+                                                when {
+                                                    armed -> "Stop hosting"
+                                                    denied -> "Allow access"
+                                                    selected == "Wi-Fi" && !hasPairedPeers -> "Scan PC QR code"
+                                                    else -> "Start hosting"
+                                                },
+                                                when {
+                                                    armed -> Icons.Outlined.Stop
+                                                    denied -> Icons.Outlined.LockOpen
+                                                    selected == "Wi-Fi" && !hasPairedPeers -> Icons.Outlined.QrCodeScanner
+                                                    else -> Icons.Outlined.Mic
+                                                },
+                                                {
+                                                    scanMessage = ""
+                                                    when {
+                                                        armed -> {
+                                                            autoHostAttempted = true
+                                                            qrFlow = false
+                                                            openScannerAfterPermissions = false
+                                                            pendingQr = null
+                                                            pendingQrRaw = null
+                                                            showUsbHelp = false
+                                                            command(HostService.STOP)
+                                                        }
+                                                        denied -> if (openScannerAfterPermissions) requestScan() else requestHosting(selected)
+                                                        selected == "Wi-Fi" && !hasPairedPeers -> requestScan()
+                                                        else -> {
+                                                            qrFlow = false
+                                                            requestHosting(selected)
+                                                        }
+                                                    }
+                                                },
                                                 Modifier.weight(1.2f), ButtonDefaults.buttonColors(),
                                             )
                                         }
@@ -401,11 +579,42 @@ private fun ActionButton(
     modifier: Modifier = Modifier,
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
 ) {
-    Button(onClick, modifier.heightIn(min = 48.dp), colors = colors,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
-        Icon(icon, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, textAlign = TextAlign.Center)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "actionButtonScale",
+    )
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        colors = colors,
+        interactionSource = interactionSource,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        AnimatedContent(
+            targetState = label to icon,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.92f))
+                    .using(SizeTransform(clip = false))
+            },
+            label = "actionButtonContent",
+        ) { (currentLabel, currentIcon) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(currentIcon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(currentLabel, textAlign = TextAlign.Center)
+            }
+        }
     }
 }
 
@@ -435,12 +644,69 @@ private fun ChoiceSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VisualizationSheet(
+    selected: String,
+    dismiss: () -> Unit,
+    choose: (String) -> Unit,
+) {
+    val sampleWaveform = rememberSampleWaveform()
+    val styles = listOf(
+        "Bars" to Icons.Outlined.GraphicEq,
+        "Dots" to Icons.Outlined.Grain,
+        "Ribbon" to Icons.Outlined.Waves,
+    )
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        containerColor = MaterialTheme.colorScheme.background,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 18.dp).verticalScroll(rememberScrollState())) {
+            Text(
+                "Visualization",
+                Modifier.fillMaxWidth().padding(bottom = 18.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            RowGroup {
+                styles.forEach { (style, icon) ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .clickable { choose(style) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(icon, null, Modifier.size(21.dp))
+                            Text(style, Modifier.weight(1f))
+                            if (style == selected) {
+                                Icon(Icons.Outlined.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        WaveformCanvas(sampleWaveform, style, Modifier.fillMaxWidth().height(52.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsContent(
     prefs: android.content.SharedPreferences,
     state: HostState,
     keep: Boolean,
     keepChanged: (Boolean) -> Unit,
+    autoHost: Boolean,
+    autoHostChanged: (Boolean) -> Unit,
+    onForgetPeers: () -> Unit,
     open: (String) -> Unit,
     armed: Boolean,
     profile: String,
@@ -473,6 +739,11 @@ private fun SettingsContent(
                 prefs.edit().putInt("microphone", microphone).apply()
                 micMenu = false
             }
+            SettingsRow(Icons.Outlined.MicNone, "Mono capture", "Capture one channel and play it through both sides.") {
+                Switch(mono, { mono = it; prefs.edit().putBoolean("mono", it).apply() },
+                    Modifier.semantics { contentDescription = "Mono capture" },
+                    thumbContent = { Icon(if (mono) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
+            }
             val format = state.format
             val raw = audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
             SettingsRow(Icons.Outlined.Info, "Technical details",
@@ -483,26 +754,19 @@ private fun SettingsContent(
             SettingsRow(Icons.Outlined.GraphicEq, "Visualization", visualization, { visualMenu = true }) {
                 Icon(Icons.Outlined.ChevronRight, null)
             }
-            if (visualMenu) ChoiceSheet("Visualization", listOf("Bars", "Dots", "Ribbon"), visualization,
-                { when (it) {
-                    "Dots" -> Icons.Outlined.Grain
-                    "Ribbon" -> Icons.Outlined.Waves
-                    else -> Icons.Outlined.GraphicEq
-                } }, { visualMenu = false }) {
+            if (visualMenu) VisualizationSheet(visualization, { visualMenu = false }) {
                 setVisualization(it)
                 visualMenu = false
             }
-        }
-        Section("Recording") {
             SettingsRow(Icons.Outlined.Smartphone, "Keep Screen On", "Keep the display awake while hosting.") {
                 Switch(keep, { keepChanged(it); prefs.edit().putBoolean("keep", it).apply() },
                     Modifier.semantics { contentDescription = "Keep Screen On" },
                     thumbContent = { Icon(if (keep) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
-            SettingsRow(Icons.Outlined.MicNone, "Mono Recording", "Capture one channel and play it through both sides.") {
-                Switch(mono, { mono = it; prefs.edit().putBoolean("mono", it).apply() },
-                    Modifier.semantics { contentDescription = "Mono Recording" },
-                    thumbContent = { Icon(if (mono) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
+            SettingsRow(Icons.Outlined.Wifi, "Auto-start hosting", "Start hosting on launch when paired computers exist.") {
+                Switch(autoHost, autoHostChanged,
+                    Modifier.semantics { contentDescription = "Auto-start hosting" },
+                    thumbContent = { Icon(if (autoHost) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
         }
         fun openLink(address: String) {
@@ -546,6 +810,7 @@ private fun SettingsContent(
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton("Forget all", Icons.Outlined.LinkOff, {
                     context.getSharedPreferences("peers", Context.MODE_PRIVATE).edit().clear().apply()
+                    onForgetPeers()
                     forget = false
                 }, Modifier.fillMaxWidth(), ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError))

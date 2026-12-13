@@ -88,9 +88,23 @@ impl Format {
 pub struct Peer {
     pub name: String,
     pub address: String,
+    #[serde(default)]
+    pub service: Option<String>,
     pub pin: [u8; 32],
     pub token: String,
     pub usb: bool,
+}
+
+impl Peer {
+    pub fn id(&self) -> String {
+        hex::encode(Sha256::digest(self.pin))
+    }
+}
+
+pub struct AuthInfo {
+    pub token: Option<String>,
+    pub name: Option<String>,
+    pub service: Option<String>,
 }
 
 #[derive(Debug)]
@@ -181,16 +195,26 @@ pub fn parse_address(address: &str) -> Result<SocketAddr> {
     Ok(endpoint)
 }
 
+#[cfg(test)]
 pub async fn connect(
     endpoint: SocketAddr,
     bind: Option<SocketAddr>,
     pin: [u8; 32],
 ) -> Result<TlsStream<TcpStream>> {
+    connect_within(endpoint, bind, pin, Duration::from_secs(4)).await
+}
+
+pub async fn connect_within(
+    endpoint: SocketAddr,
+    bind: Option<SocketAddr>,
+    pin: [u8; 32],
+    tcp_timeout: Duration,
+) -> Result<TlsStream<TcpStream>> {
     let socket = TcpSocket::new_v4()?;
     if let Some(local) = bind {
         socket.bind(local)?;
     }
-    let tcp = timeout(Duration::from_secs(4), socket.connect(endpoint))
+    let tcp = timeout(tcp_timeout, socket.connect(endpoint))
         .await
         .context("The phone did not answer")??;
     tcp.set_nodelay(true)?;
@@ -265,7 +289,7 @@ pub async fn authenticate(
     name: &str,
     proof: &str,
     pair: bool,
-) -> Result<Option<String>> {
+) -> Result<AuthInfo> {
     control(
         stream,
         json!({"version":1,"id":id,"name":name,"proof":proof,"pair":pair}),
@@ -278,6 +302,18 @@ pub async fn authenticate(
     .await
     .context("The phone did not confirm the connection")??;
     if let Frame::Control(response) = response {
+        let peer_name = response
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(80).collect());
+        let peer_service = response
+            .get("service")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(120).collect());
         if pair {
             let token = response
                 .get("token")
@@ -287,10 +323,18 @@ pub async fn authenticate(
                 URL_SAFE_NO_PAD.decode(token)?.len() == 32,
                 "Invalid phone credential"
             );
-            return Ok(Some(token.to_owned()));
+            return Ok(AuthInfo {
+                token: Some(token.to_owned()),
+                name: peer_name,
+                service: peer_service,
+            });
         }
         if response.get("accepted").and_then(Value::as_bool) == Some(true) {
-            return Ok(None);
+            return Ok(AuthInfo {
+                token: None,
+                name: peer_name,
+                service: peer_service,
+            });
         }
     }
     bail!("The phone refused the connection")
@@ -339,6 +383,22 @@ mod tests {
         };
         assert_eq!(expected, pcm);
         task.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn peer_deserializes_legacy_json_and_hashes_pin() -> Result<()> {
+        let legacy = json!({
+            "name": "Pixel 8",
+            "address": "192.168.1.24:41873",
+            "pin": vec![5u8; 32],
+            "token": "tok",
+            "usb": false
+        });
+        let peer: Peer = serde_json::from_value(legacy)?;
+        assert_eq!(peer.service, None);
+        assert_eq!(peer.id().len(), 64);
+        assert_eq!(peer.id(), hex::encode(Sha256::digest([5u8; 32])));
         Ok(())
     }
 }

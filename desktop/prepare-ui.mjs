@@ -7,10 +7,22 @@ const variables = (items, suffix = '') => Object.entries(items).map(([key, value
   `  --${key.replace(/[A-Z]/g, (part) => '-' + part.toLowerCase())}: ${value}${suffix};`).join('\n');
 const prefix = (prefix, items) => Object.fromEntries(Object.entries(items).map(([name, value]) => [`${prefix}-${name}`, value]));
 const policies = JSON.parse(await readFile(new URL('policies.json', shared), 'utf8'));
+const lightShadows = [
+  '  --shadow-sm: 0 2px 6px rgba(14, 34, 26, 0.08);',
+  '  --shadow-dropdown: 0 22px 54px rgba(14, 34, 26, 0.30), 0 10px 24px rgba(14, 34, 26, 0.18), 0 2px 6px rgba(14, 34, 26, 0.10);',
+].join('\n');
+const darkShadows = [
+  '  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);',
+  '  --shadow-dropdown: 0 24px 60px rgba(0, 0, 0, 0.85), 0 10px 28px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);',
+].join('\n');
+const darkVars = `${variables(tokens.dark)}\n${darkShadows}`;
 await Promise.all([
   writeFile(new URL('policies.js', ui), 'export default ' + JSON.stringify(policies) + ';\n'),
   writeFile(new URL('main.js', ui), stripTypeScriptTypes(await readFile(new URL('./frontend/main.ts', import.meta.url), 'utf8'))),
-  writeFile(new URL('tokens.css', ui), `:root {\n${variables(tokens.light)}\n${variables(prefix('radius', tokens.radius), 'px')}\n${variables(prefix('space', tokens.space), 'px')}\n${variables(prefix('type', tokens.type), 'px')}\n  --motion: ${tokens.motion.duration}ms ${tokens.motion.easing};\n}\n@media (prefers-color-scheme: dark) { :root {\n${variables(tokens.dark)}\n} }\n`),
+  writeFile(
+    new URL('tokens.css', ui),
+    `:root {\n  color-scheme: light dark;\n${variables(tokens.light)}\n${lightShadows}\n${variables(prefix('radius', tokens.radius), 'px')}\n${variables(prefix('space', tokens.space), 'px')}\n${variables(prefix('type', tokens.type), 'px')}\n  --motion: ${tokens.motion.duration}ms ${tokens.motion.easing};\n}\n:root[data-theme="light"] { color-scheme: light; }\n:root[data-theme="dark"] {\n  color-scheme: dark;\n${darkVars}\n}\n@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {\n  color-scheme: dark;\n${darkVars}\n} }\n`,
+  ),
   ...['instrument_sans.ttf', 'instrument_serif.ttf'].map((name) => copyFile(new URL(name, shared), new URL(name, ui))),
   copyFile(new URL('OFL.txt', shared), new URL('OFL.txt', ui)),
 ]);

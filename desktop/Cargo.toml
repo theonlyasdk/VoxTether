@@ -1,6 +1,6 @@
 [package]
 name = "voxtether"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -32,6 +32,7 @@ ring = "0.17"
 deep-filter-rt = "0.2.0"
 ndarray = "0.17"
 nnnoiseless = { version = "0.5.2", default-features = false }
+tauri-plugin-single-instance = "2.5.5"
 
 [dev-dependencies]
 rcgen = "0.14"

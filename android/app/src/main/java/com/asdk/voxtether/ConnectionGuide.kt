@@ -61,7 +61,7 @@ internal fun ConnectionGuide(mode: String, networkSettings: () -> Unit, back: ()
             "Choose $transport in VoxTether on both devices. Tap Start hosting on your phone and allow microphone access.")
         GuideStep(Icons.Outlined.Laptop, "Pair your computer",
             if (usb) "Approve the first connection on your phone. For tethering, select your phone on the desktop and enter its code."
-            else "Tap Scan PC QR code and point your camera at the computer’s Wi-Fi code. Approve the connection on your phone.")
+            else "Tap Scan PC QR code and point your camera at the computer’s Wi-Fi code. For manual pairing, approve the connection on your phone.")
         GuideStep(Icons.Outlined.GraphicEq, "Check your sound",
             "Speak and watch the waveform. In your call app, choose the input listed under Virtual microphone on the desktop.")
         Button(back, Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 50.dp)) {

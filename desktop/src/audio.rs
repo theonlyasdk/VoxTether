@@ -40,6 +40,8 @@ pub enum Mode {
 #[serde(default)]
 pub struct Settings {
     pub gain_db: f32,
+    pub auto_gain: bool,
+    pub compression: bool,
     pub mode: Mode,
     pub gate: bool,
     pub threshold_db: f32,
@@ -55,9 +57,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             gain_db: 0.0,
+            auto_gain: true,
+            compression: false,
             mode: Mode::Live,
             gate: false,
-            threshold_db: -45.0,
+            threshold_db: -35.0,
             attack_ms: 5.0,
             hold_ms: 80.0,
             release_ms: 120.0,
@@ -89,6 +93,9 @@ pub fn peak(samples: &[f32]) -> f32 {
 pub struct Processor {
     envelope: f32,
     hold: usize,
+    agc_gain: f32,
+    comp_env: f32,
+    comp_gain: f32,
     initialized: bool,
     suppressor: Option<Denoiser>,
 }
@@ -101,12 +108,20 @@ impl Processor {
         settings: &Settings,
         muted: bool,
     ) {
+        const AGC_TARGET: f32 = 0.78;
+        const AGC_CEILING: f32 = 0.98;
+        const AGC_FLOOR: f32 = 0.004;
+        const COMP_CEILING: f32 = 0.95;
+
         let channels = format.channels as usize;
         let rate = format.rate as f32;
-        let gain = 10.0f32.powf(settings.gain_db / 20.0);
+        let manual_gain = 10.0f32.powf(settings.gain_db / 20.0);
         let threshold = 10.0f32.powf(settings.threshold_db / 20.0);
         if !self.initialized {
             self.envelope = if settings.gate { 0.0 } else { 1.0 };
+            self.agc_gain = 1.0;
+            self.comp_env = 0.0;
+            self.comp_gain = 1.0;
             self.initialized = true;
         }
         if settings.suppression && settings.strength > 0.0 {
@@ -126,6 +141,10 @@ impl Processor {
         }
         let attack = 1.0 - (-1000.0 / (rate * settings.attack_ms)).exp();
         let release = 1.0 - (-1000.0 / (rate * settings.release_ms)).exp();
+        let agc_attack = 1.0 - (-1000.0 / (rate * 2.0)).exp();
+        let agc_release = 1.0 - (-1000.0 / (rate * 450.0)).exp();
+        let comp_attack = 1.0 - (-1000.0 / (rate * 10.0)).exp();
+        let comp_release = 1.0 - (-1000.0 / (rate * 120.0)).exp();
         for frame in samples.chunks_exact_mut(channels) {
             if settings.gate {
                 if peak(frame) >= threshold {
@@ -141,10 +160,70 @@ impl Processor {
                 self.envelope = 1.0;
                 self.hold = 0;
             }
+            let gain = if settings.auto_gain {
+                let gated_peak = peak(frame) * self.envelope;
+                if !muted && gated_peak > AGC_FLOOR {
+                    let desired = (AGC_TARGET / gated_peak).clamp(0.1, 32.0);
+                    let coeff = if desired < self.agc_gain {
+                        agc_attack
+                    } else {
+                        agc_release
+                    };
+                    self.agc_gain += (desired - self.agc_gain) * coeff;
+                }
+                if !muted && gated_peak * self.agc_gain > AGC_CEILING {
+                    self.agc_gain = (AGC_CEILING / gated_peak).min(self.agc_gain);
+                }
+                self.agc_gain
+            } else {
+                self.agc_gain = 1.0;
+                manual_gain
+            };
+            let comp_gain = if settings.compression && !muted {
+                let pre_comp_peak = peak(frame) * gain * self.envelope;
+                let env_coeff = if pre_comp_peak > self.comp_env {
+                    comp_attack
+                } else {
+                    comp_release
+                };
+                self.comp_env += (pre_comp_peak - self.comp_env) * env_coeff;
+                let env_db = 20.0 * self.comp_env.max(1e-6).log10();
+                let thresh_db = -18.0f32;
+                let ratio = 3.0f32;
+                let knee_db = 6.0f32;
+                let over = env_db - thresh_db;
+                let gr_db = if over <= -knee_db * 0.5 {
+                    0.0
+                } else if over < knee_db * 0.5 {
+                    let x = over + knee_db * 0.5;
+                    ((1.0 / ratio) - 1.0) * (x * x) / (2.0 * knee_db)
+                } else {
+                    ((1.0 / ratio) - 1.0) * over
+                };
+                let desired_comp = 10.0f32.powf((gr_db + 2.0) / 20.0);
+                let gain_coeff = if desired_comp < self.comp_gain {
+                    comp_attack
+                } else {
+                    comp_release
+                };
+                self.comp_gain += (desired_comp - self.comp_gain) * gain_coeff;
+                if pre_comp_peak * self.comp_gain > COMP_CEILING {
+                    self.comp_gain = (COMP_CEILING / pre_comp_peak).min(self.comp_gain);
+                }
+                self.comp_gain
+            } else {
+                self.comp_env = 0.0;
+                self.comp_gain = 1.0;
+                1.0
+            };
             for sample in frame {
-                let amplified = *sample * gain * self.envelope;
+                let amplified = *sample * gain * self.envelope * comp_gain;
                 *sample = if muted {
                     0.0
+                } else if settings.compression {
+                    amplified
+                } else if settings.auto_gain {
+                    amplified.clamp(-AGC_CEILING, AGC_CEILING)
                 } else if gain > 1.0 && amplified.abs() > 0.95 {
                     amplified.signum()
                         * (0.95 + 0.05 * (1.0 - (-20.0 * (amplified.abs() - 0.95)).exp()))
@@ -328,4 +407,73 @@ fn sinc_table(cutoff: f64) -> Vec<[f32; 24]> {
             weights
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Sample;
+
+    fn test_format() -> Format {
+        Format {
+            rate: 48000,
+            channels: 1,
+            sample: Sample::S16,
+            source: String::new(),
+            raw: false,
+            route: String::new(),
+            profile: String::new(),
+            mono_playout: false,
+            device_rate: None,
+            device_channels: None,
+            device_encoding: None,
+            effects: String::new(),
+        }
+    }
+
+    #[test]
+    fn auto_gain_boosts_quiet_speech_and_never_clips_on_transients() {
+        let format = test_format();
+        let settings = Settings {
+            auto_gain: true,
+            ..Settings::default()
+        };
+        let mut processor = Processor::default();
+
+        // Feed 1 second of quiet speech-level signal (0.05 amplitude).
+        let mut quiet = vec![0.05f32; 48000];
+        processor.process(&mut quiet, &format, &settings, false);
+        let settled_peak = quiet[47000..].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(
+            settled_peak > 0.65 && settled_peak <= 0.98,
+            "expected auto-gain to boost quiet signal near target without clipping, got {settled_peak}"
+        );
+
+        // Sudden loud transient right after high gain: must never exceed 0.98.
+        let mut transient = vec![0.9f32; 480];
+        processor.process(&mut transient, &format, &settings, false);
+        let max_sample = transient.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(
+            max_sample <= 0.98,
+            "auto-gain must never clip on sudden transients, got {max_sample}"
+        );
+    }
+
+    #[test]
+    fn auto_gain_does_not_boost_silence() {
+        let format = test_format();
+        let settings = Settings {
+            auto_gain: true,
+            ..Settings::default()
+        };
+        let mut processor = Processor::default();
+
+        let mut noise_floor = vec![0.0005f32; 48000];
+        processor.process(&mut noise_floor, &format, &settings, false);
+        let max_sample = noise_floor.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        assert!(
+            max_sample < 0.001,
+            "auto-gain should not boost background silence, got {max_sample}"
+        );
+    }
 }

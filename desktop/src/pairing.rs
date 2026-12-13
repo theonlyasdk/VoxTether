@@ -22,14 +22,10 @@ impl Invite {
     fn new() -> Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.set_nonblocking(true)?;
-        let mut ips = Vec::new();
-        for (_, ip) in local_ip_address::list_afinet_netifas()? {
-            if let IpAddr::V4(ip) = ip {
-                if ip.is_private() && !ips.contains(&ip.to_string()) {
-                    ips.push(ip.to_string());
-                }
-            }
-        }
+        let mut ips: Vec<String> = crate::discovery::invite_ips()
+            .into_iter()
+            .map(|ip| ip.to_string())
+            .collect();
         ensure!(!ips.is_empty(), "Join a local network to pair by QR.");
         ips.truncate(6);
         let mut raw = [0; 32];
@@ -103,14 +99,14 @@ pub fn wifi(app: &App) -> Result<String> {
     if let Some((address, code)) = invite.receive() {
         *slot = None;
         drop(slot);
-        app.launch_link(address, "Android phone".into(), false, Some(code))?;
+        app.launch_link(address, "Android phone".into(), false, Some(code), None, None)?;
         return Ok(String::new());
     }
     Ok(invite.pixels.clone())
 }
 
-fn adb(args: &[&str]) -> Result<String> {
-    let executable = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+fn adb_executable() -> std::path::PathBuf {
+    ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .iter()
         .filter_map(std::env::var_os)
         .chain(std::env::var_os("LOCALAPPDATA").map(|p| {
@@ -124,24 +120,71 @@ fn adb(args: &[&str]) -> Result<String> {
                 .join(if cfg!(windows) { "adb.exe" } else { "adb" })
         })
         .find(|p| p.is_file())
-        .unwrap_or_else(|| "adb".into());
-    let mut command = Command::new(executable);
+        .unwrap_or_else(|| "adb".into())
+}
+
+fn run_adb(args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = Command::new(adb_executable());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
     // -d selects exactly one physical USB transport and excludes wireless ADB.
-    let output = command
-        .arg("-d")
-        .args(args)
-        .output()
-        .context("Install Android platform-tools to use USB debugging.")?;
+    command.arg("-d").args(args).output()
+}
+
+fn adb(args: &[&str]) -> Result<String> {
+    let output = run_adb(args).context("Install Android platform-tools to use USB debugging.")?;
     ensure!(
         output.status.success(),
         "Connect one phone and authorize USB debugging."
     );
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+pub enum UsbPoll {
+    Pair { address: String, code: String },
+    Status(String),
+}
+
+pub fn probe_usb(auto_usb: bool, has_wired: bool) -> UsbPoll {
+    if auto_usb && let Ok((address, code)) = probe() {
+        return UsbPoll::Pair { address, code };
+    }
+    #[cfg(target_os = "macos")]
+    if crate::accessory_mac::available() {
+        return UsbPoll::Status("USB accessory ready".into());
+    }
+    if has_wired {
+        return UsbPoll::Status("USB cable detected via Tethering".into());
+    }
+    if !auto_usb {
+        return UsbPoll::Status("Select USB again to resume automatic pairing.".into());
+    }
+    match run_adb(&["get-state"]) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => UsbPoll::Status(
+            "Waiting for USB · Enable USB tethering on your phone (or install ADB for USB debugging)."
+                .into(),
+        ),
+        Ok(output)
+            if output.status.success()
+                && String::from_utf8_lossy(&output.stdout).trim() == "device" =>
+        {
+            UsbPoll::Status("USB debugging ready · Start USB hosting on your phone.".into())
+        }
+        _ => UsbPoll::Status(
+            "Waiting for USB · Authorize USB debugging or enable USB tethering.".into(),
+        ),
+    }
+}
+
+pub fn adb_missing(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 pub fn probe() -> Result<(String, String)> {
@@ -237,5 +280,13 @@ mod tests {
         let (pin, proof) = protocol::pairing_code(&code).unwrap();
         assert_eq!(pin, [7; 32]);
         assert_eq!(proof, URL_SAFE_NO_PAD.encode([7; 16]));
+    }
+
+    #[test]
+    fn usb_tethering_silences_adb_errors() {
+        let UsbPoll::Status(status) = probe_usb(false, true) else {
+            panic!("expected USB tethering status");
+        };
+        assert_eq!(status, "USB cable detected via Tethering");
     }
 }

@@ -28,6 +28,7 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
@@ -40,7 +41,9 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLServerSocket
@@ -77,17 +80,28 @@ class HostService : Service() {
         internal const val APPROVE = "approve"
         internal const val DECLINE = "decline"
         internal const val DISCONNECT = "disconnect"
+        private val qrAutoApprove = AtomicReference<Pair<String, Long>?>(null)
+
+        internal fun allowQrAutoApprove(code: String) {
+            qrAutoApprove.set(code to (SystemClock.elapsedRealtime() + 30_000L))
+        }
+
+        internal fun clearQrAutoApprove() {
+            qrAutoApprove.set(null)
+        }
     }
 
     private val approval = ArrayBlockingQueue<Boolean>(1)
     private val random = SecureRandom()
+    private val disconnectRequested = AtomicBoolean(false)
     @Volatile private var running = false
+    @Volatile private var activeMode = "Wi-Fi"
     @Volatile private var listener: SSLServerSocket? = null
     @Volatile private var client: SSLSocket? = null
     @Volatile private var accessoryRelay: AccessoryRelay? = null
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     private var worker: Thread? = null
-    private var registered: NsdManager.RegistrationListener? = null
+    @Volatile private var registered: NsdManager.RegistrationListener? = null
     private val prefs by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
     private val peers by lazy { getSharedPreferences("peers", Context.MODE_PRIVATE) }
 
@@ -95,18 +109,44 @@ class HostService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            STOP -> stopSelf()
+            STOP -> {
+                running = false
+                clearQrAutoApprove()
+                approval.offer(false)
+                disconnectRequested.set(true)
+                if (client == null) {
+                    stopSelf()
+                } else {
+                    thread(name = "voxtether-stop", isDaemon = true) {
+                        runCatching { worker?.join(350) }
+                        runCatching { client?.close() }
+                        stopSelf()
+                    }
+                }
+            }
             APPROVE -> approval.offer(true)
             DECLINE -> approval.offer(false)
-            DISCONNECT -> runCatching { client?.close() }
-            else -> if (!running && intent != null) {
-                getSystemService(NotificationManager::class.java).createNotificationChannel(
-                    NotificationChannel(CHANNEL, "Microphone hosting", NotificationManager.IMPORTANCE_LOW))
-                startForeground(1, notification("Waiting for a paired desktop"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            DISCONNECT -> {
+                disconnectRequested.set(true)
+                approval.offer(false)
+                if (state.value.format == null) runCatching { client?.close() }
+            }
+            else -> if (intent != null) {
                 val mode = intent.getStringExtra("mode") ?: "Wi-Fi"
-                state.value = HostState(stage = "Searching", mode = mode)
-                running = true
-                worker = thread(name = "voxtether-host") { host(mode) }
+                if (!running) {
+                    getSystemService(NotificationManager::class.java).createNotificationChannel(
+                        NotificationChannel(CHANNEL, "Microphone hosting", NotificationManager.IMPORTANCE_LOW))
+                    startForeground(1, notification("Waiting for a paired desktop"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                    activeMode = mode
+                    state.value = HostState(stage = "Searching", mode = mode)
+                    running = true
+                    worker = thread(name = "voxtether-host") { host() }
+                } else if (mode != activeMode && client == null) {
+                    activeMode = mode
+                    clearQrAutoApprove()
+                    state.update { it.copy(mode = mode, address = "", code = "", problem = "") }
+                    runCatching { listener?.close() }
+                }
             }
         }
         return START_NOT_STICKY
@@ -123,15 +163,16 @@ class HostService : Service() {
             ).build()).build()
     }
 
-    private fun host(mode: String) {
+    private fun host() {
         try {
             val (tls, pin) = identity()
             var secret = ByteArray(16).also(random::nextBytes)
             while (running) {
+                val mode = activeMode
                 val address = address(mode)
                 if (address == null) {
-                    state.update { it.copy(address = "", code = "", problem = if (mode == "USB")
-                        "Connect a data cable and enable USB tethering." else "Connect this phone to Wi-Fi.") }
+                    state.update { it.copy(mode = mode, address = "", code = "", problem = if (mode == "USB")
+                        "Connect a data cable and enable USB tethering." else "Connect to Wi-Fi, turn on Hotspot, or enable tethering.") }
                     Thread.sleep(900)
                     continue
                 }
@@ -140,10 +181,11 @@ class HostService : Service() {
                 server.reuseAddress = true
                 server.enabledProtocols = arrayOf("TLSv1.3")
                 server.soTimeout = 900
-                server.bind(InetSocketAddress(address, PORT))
+                val bindAddress = if (address.isLoopbackAddress) address else InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
+                server.bind(InetSocketAddress(bindAddress, PORT))
                 if (mode == "Wi-Fi") advertise()
                 try {
-                    while (running && address(mode) == address) {
+                    while (running && activeMode == mode && address(mode) == address) {
                         state.value = HostState("Searching", mode, if (address.isLoopbackAddress) (if (voxAccessory() == null) USB_DEBUG else "USB accessory") else "${address.hostAddress}:$PORT",
                             encode(pin + secret))
                         if (address.isLoopbackAddress && voxAccessory() != null && accessoryRelay == null) {
@@ -153,7 +195,7 @@ class HostService : Service() {
                         val socket = try { server.accept() as SSLSocket } catch (_: SocketTimeoutException) { continue }
                         client = socket
                         try {
-                            secret = serve(socket, secret)
+                            secret = serve(socket, secret, pin)
                         } catch (error: Exception) {
                             if (running && state.value.stage != "Searching") {
                                 state.update { it.copy(problem = error.message ?: "Connection closed") }
@@ -177,7 +219,7 @@ class HostService : Service() {
             }
         } catch (error: Exception) {
             if (running) {
-                state.value = HostState("Error", mode, problem = error.message ?: "Hosting stopped")
+                state.value = HostState("Error", activeMode, problem = error.message ?: "Hosting stopped")
                 stopSelf()
             }
         }
@@ -212,37 +254,66 @@ class HostService : Service() {
     }
 
     private fun address(mode: String): Inet4Address? {
+        val local = localIpv4Addresses()
         if (mode == "Wi-Fi") {
-            val connectivity = getSystemService(ConnectivityManager::class.java)
-            return connectivity.allNetworks.asSequence()
-                .filter { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-                .mapNotNull { connectivity.getLinkProperties(it) }
-                .flatMap { it.linkAddresses.asSequence() }
-                .mapNotNull { it.address as? Inet4Address }.firstOrNull()
+            return local.firstOrNull { it.wifi }?.address
+                ?: local.firstOrNull { isWifiOrHotspotName(it.name) && it.address.isSiteLocalAddress }?.address
+                ?: local.firstOrNull { isWifiOrHotspotName(it.name) }?.address
+                ?: local.firstOrNull { it.address.isSiteLocalAddress }?.address
+                ?: local.firstOrNull()?.address
         }
-        val tether = NetworkInterface.getNetworkInterfaces().toList().asSequence()
-            .filter { it.name.matches(Regex("(usb|rndis|ncm)\\d+")) && it.isUp }
-            .flatMap { it.inetAddresses.toList().asSequence() }.filterIsInstance<Inet4Address>().firstOrNull()
+        val tether = local.firstOrNull { isUsbTetherName(it.name) && it.address.isSiteLocalAddress }?.address
+            ?: local.firstOrNull { isUsbTetherName(it.name) }?.address
         if (tether != null) return tether
         // Android hides ADB_ENABLED from ordinary apps. Listen only on loopback
         // until a tether interface appears. ADB itself enforces authorization.
         if (voxAccessory()?.let(::hasAccessoryAccess) == false) return null
-        return java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)) as Inet4Address
+        return InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)) as Inet4Address
     }
 
-    private fun advertise() {
+    private fun deviceLabel() = "VoxTether · ${Build.MODEL.take(28)}"
+
+    private fun serviceIdentity(): String {
+        prefs.getString("service_id", null)?.takeIf { it.length == 16 }?.let { return it }
+        val bytes = ByteArray(8).also(random::nextBytes)
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("service_id", generated).apply()
+        return generated
+    }
+
+    private fun advertise(retry: Boolean = true) {
+        val manager = getSystemService(NsdManager::class.java)
         val registration = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {}
-            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {}
-            override fun onServiceUnregistered(info: NsdServiceInfo) {}
-            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {
+                if (registered === this) registered = null
+                if (retry && running) {
+                    thread(name = "voxtether-nsd-retry", isDaemon = true) {
+                        runCatching { Thread.sleep(800) }
+                        if (running && registered == null && state.value.mode == "Wi-Fi") {
+                            advertise(retry = false)
+                        }
+                    }
+                }
+            }
+            override fun onServiceUnregistered(info: NsdServiceInfo) {
+                if (registered === this) registered = null
+            }
+            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {
+                if (registered === this) registered = null
+            }
         }
-        getSystemService(NsdManager::class.java).registerService(NsdServiceInfo().apply {
-            serviceName = "VoxTether · ${Build.MODEL.take(28)}"
-            serviceType = "_voxtether._tcp."
-            port = PORT
-        }, NsdManager.PROTOCOL_DNS_SD, registration)
         registered = registration
+        runCatching {
+            manager.registerService(NsdServiceInfo().apply {
+                serviceName = deviceLabel()
+                serviceType = "_voxtether._tcp."
+                port = PORT
+                setAttribute("id", serviceIdentity())
+            }, NsdManager.PROTOCOL_DNS_SD, registration)
+        }.onFailure {
+            if (registered === registration) registered = null
+        }
     }
 
     private fun unregister() {
@@ -250,7 +321,8 @@ class HostService : Service() {
         registered = null
     }
 
-    private fun serve(socket: SSLSocket, secret: ByteArray): ByteArray {
+    private fun serve(socket: SSLSocket, secret: ByteArray, pin: ByteArray): ByteArray {
+        disconnectRequested.set(false)
         socket.soTimeout = 4000
         socket.tcpNoDelay = true
         socket.startHandshake()
@@ -266,10 +338,19 @@ class HostService : Service() {
         var nextSecret = secret
         if (auth.optBoolean("pair")) {
             check(MessageDigest.isEqual(secret, supplied))
-            approval.clear()
-            state.update { it.copy(pairing = label) }
-            val accepted = approval.poll(30, TimeUnit.SECONDS) == true && running
-            state.update { it.copy(pairing = "") }
+            val qrEntry = qrAutoApprove.getAndSet(null)
+            val qrApproved = qrEntry != null &&
+                SystemClock.elapsedRealtime() <= qrEntry.second &&
+                qrEntry.first == encode(pin + secret)
+            val accepted = if (qrApproved) {
+                true
+            } else {
+                approval.clear()
+                state.update { it.copy(pairing = label) }
+                val decision = approval.poll(30, TimeUnit.SECONDS) == true && running
+                state.update { it.copy(pairing = "") }
+                decision
+            }
             if (!accepted) {
                 output.control(JSONObject().put("error", "Pairing was declined or timed out"))
                 return secret
@@ -277,10 +358,27 @@ class HostService : Service() {
             val token = ByteArray(32).also(random::nextBytes)
             check(peers.edit().putString(id, encode(token)).commit())
             nextSecret = ByteArray(16).also(random::nextBytes)
-            output.control(JSONObject().put("token", encode(token)))
+            output.control(
+                JSONObject()
+                    .put("token", encode(token))
+                    .put("name", deviceLabel())
+                    .put("service", serviceIdentity()),
+            )
         } else {
-            check(existing != null && MessageDigest.isEqual(existing, supplied))
-            output.control(JSONObject().put("accepted", true))
+            if (existing == null || !MessageDigest.isEqual(existing, supplied)) {
+                output.control(JSONObject().put("error", "The phone refused the connection"))
+                return nextSecret
+            }
+            output.control(
+                JSONObject()
+                    .put("accepted", true)
+                    .put("name", deviceLabel())
+                    .put("service", serviceIdentity()),
+            )
+        }
+        if (disconnectRequested.compareAndSet(true, false) || !running) {
+            runCatching { output.control(JSONObject().put("disconnect", true)) }
+            return nextSecret
         }
         state.update { it.copy(stage = "Connected", client = label, code = "") }
         val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoxTether:Streaming")
@@ -292,6 +390,14 @@ class HostService : Service() {
             try {
                 while (running && !socket.isClosed) {
                     val message = input.control()
+                    if (message.has("peak")) {
+                        val processedPeak = message.optDouble("peak", 0.0).toFloat().coerceIn(0f, 1f)
+                        val prev = waveform.value
+                        waveform.value = FloatArray(prev.size) { index ->
+                            if (index < prev.lastIndex) prev[index + 1] else processedPeak
+                        }
+                        continue
+                    }
                     // Desktop echoes the selected style. A pending local edit wins
                     // until acknowledged, including edits made while disconnected.
                     val style = message.optString("visualization")
@@ -318,6 +424,10 @@ class HostService : Service() {
             val manager = getSystemService(AudioManager::class.java)
             openCapture(manager, prefs.getString("profile", "Maximum")!!,
                 prefs.getBoolean("mono", false), prefs.getInt("microphone", 0)).use { capture ->
+                if (disconnectRequested.compareAndSet(true, false) || !running) {
+                    runCatching { output.control(JSONObject().put("disconnect", true)) }
+                    return@use
+                }
                 output.control(JSONObject().put("format", capture.info))
                 state.update {
                     it.copy(stage = "Streaming", format = capture.info, routedInputId = capture.record.routedDevice?.id)
@@ -327,35 +437,23 @@ class HostService : Service() {
                 val bytes = ByteArray(blockBytes)
                 val buffer = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.LITTLE_ENDIAN)
                 var frame = 0L
-                var peak = 0f
-                var waveFrames = 0
-                val peaks = FloatArray(52)
-                var head = 0
                 var lastStatus = 0L
                 var lastFormat = capture.info.toString()
                 while (running && !socket.isClosed) {
+                    if (disconnectRequested.compareAndSet(true, false)) {
+                        runCatching { output.control(JSONObject().put("disconnect", true)) }
+                        break
+                    }
                     buffer.clear()
                     val count = capture.record.read(buffer, blockBytes, AudioRecord.READ_BLOCKING)
+                    if (disconnectRequested.compareAndSet(true, false) || !running) {
+                        runCatching { output.control(JSONObject().put("disconnect", true)) }
+                        break
+                    }
                     check(count > 0 && count % capture.frameBytes == 0) { "Microphone read failed ($count)" }
                     buffer.position(0)
                     buffer.get(bytes, 0, count)
                     val now = SystemClock.elapsedRealtimeNanos()
-                    // Bin by captured frames, independent of scheduler and network jitter.
-                    waveFrames += count / capture.frameBytes
-                    peak = maxOf(peak, capture.level(bytes, count))
-                    if (waveFrames >= 3 * (capture.rate / 100)) {
-                        peaks[head] = peak
-                        head = (head + 1) % peaks.size
-                        if (waveform.subscriptionCount.value > 0) {
-                            // Match estimated one-way transit plus half a desktop UI
-                            // refresh. Only the drawing is delayed, never the PCM.
-                            val estimatedMs = (state.value.rttMs ?: 0) / 2 + 15
-                            val lag = ((estimatedMs + 15) / 30).coerceIn(0, 4)
-                            waveform.value = FloatArray(48) { peaks[(head + 4 - lag + it) % peaks.size] }
-                        }
-                        peak = 0f
-                        waveFrames = 0
-                    }
                     val ping = probe.getAndSet(-1L)
                     if (ping >= 0) {
                         val reply = JSONObject().put("pong", ping)
@@ -386,7 +484,7 @@ class HostService : Service() {
                 }
             }
         } catch (error: Exception) {
-            if (!socket.isClosed && running) runCatching {
+            if (!socket.isClosed && running && !disconnectRequested.get()) runCatching {
                 output.control(JSONObject().put("error", error.message ?: "Capture stopped"))
             }
         } finally {
@@ -401,6 +499,7 @@ class HostService : Service() {
 
     override fun onDestroy() {
         running = false
+        clearQrAutoApprove()
         approval.offer(false)
         runCatching { client?.close() }
         accessoryRelay?.close()
@@ -428,3 +527,72 @@ private fun DataInputStream.control(): JSONObject {
     check(count in 1..4096) { "Invalid message size" }
     return JSONObject(ByteArray(count).also { readFully(it) }.toString(Charsets.UTF_8))
 }
+
+internal data class LocalIpv4(
+    val name: String,
+    val address: Inet4Address,
+    val prefixLength: Int,
+    val wifi: Boolean,
+)
+
+internal fun isUsbTetherName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.startsWith("usb") || lower.startsWith("rndis") ||
+        lower.startsWith("ncm") || lower.startsWith("ecm") ||
+        lower.startsWith("eth")
+}
+
+internal fun isWifiOrHotspotName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.startsWith("wlan") || lower.startsWith("ap") ||
+        lower.startsWith("swlan") || lower.startsWith("softap") ||
+        lower.startsWith("wifi")
+}
+
+internal fun Context.localIpv4Addresses(): List<LocalIpv4> {
+    val connectivity = getSystemService(ConnectivityManager::class.java)
+    val excludedNames = mutableSetOf<String>()
+    val result = mutableListOf<LocalIpv4>()
+    val seen = mutableSetOf<Inet4Address>()
+    for (network in connectivity.allNetworks) {
+        val caps = connectivity.getNetworkCapabilities(network) ?: continue
+        val link = connectivity.getLinkProperties(network) ?: continue
+        val iface = link.interfaceName
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            for (la in link.linkAddresses) {
+                val addr = la.address as? Inet4Address ?: continue
+                if (!addr.isLoopbackAddress && seen.add(addr)) {
+                    result.add(LocalIpv4(iface ?: "wlan0", addr, la.prefixLength.coerceIn(8, 32), wifi = true))
+                }
+            }
+        } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        ) {
+            if (!iface.isNullOrBlank()) excludedNames.add(iface)
+        }
+    }
+    val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }.getOrDefault(emptyList())
+    for (net in interfaces) {
+        if (!net.isUp || net.isLoopback) continue
+        val lower = net.name.lowercase()
+        if (net.name in excludedNames ||
+            lower.startsWith("rmnet") || lower.startsWith("ccmni") ||
+            lower.startsWith("pdp") || lower.startsWith("wwan") ||
+            lower.startsWith("clat") || lower.startsWith("v4-") ||
+            lower.startsWith("tun") || lower.startsWith("tap") ||
+            lower.startsWith("ppp") || lower.startsWith("wg") ||
+            lower.startsWith("dummy") || lower.startsWith("sit") ||
+            lower.startsWith("ip6") || lower == "lo"
+        ) continue
+        for (ia in net.interfaceAddresses) {
+            val addr = ia.address as? Inet4Address ?: continue
+            if (!addr.isLoopbackAddress && (addr.isSiteLocalAddress || addr.isLinkLocalAddress) && seen.add(addr)) {
+                result.add(LocalIpv4(net.name, addr, ia.networkPrefixLength.toInt().coerceIn(8, 32), wifi = false))
+            }
+        }
+    }
+    return result
+}
+
+internal fun Context.hasUsbTether(): Boolean =
+    localIpv4Addresses().any { isUsbTetherName(it.name) }

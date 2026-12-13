@@ -130,14 +130,14 @@ impl Part {
         Ok(())
     }
 
-    fn close(mut self, root: &Path) -> Result<()> {
+    fn close(mut self, root: &Path) -> Result<String> {
         self.commit(root)?;
         drop(self.pcm);
         finish(root, self.take, &self.path)
     }
 }
 
-fn finish(root: &Path, mut take: Take, raw: &Path) -> Result<()> {
+fn finish(root: &Path, mut take: Take, raw: &Path) -> Result<String> {
     let mut pcm = BufReader::new(File::open(raw)?);
     let mut temporary = tempfile::NamedTempFile::new_in(root)?;
     {
@@ -162,7 +162,7 @@ fn finish(root: &Path, mut take: Take, raw: &Path) -> Result<()> {
     save_json(&take.metadata(root), &take)?;
     fs::remove_file(root.join(format!("{}.journal", take.id)))?;
     fs::remove_file(raw)?;
-    Ok(())
+    Ok(take.id)
 }
 
 pub fn recover(root: &Path) -> Result<()> {
@@ -221,7 +221,7 @@ impl Recording {
             "Floating-point audio requires WAV"
         );
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let name = format!("Take {timestamp}");
+        let name = format!("Recording {timestamp}");
         let part = Part::open(&root, name.clone(), format, selected, processed)?;
         Ok(Self {
             root,
@@ -350,7 +350,7 @@ impl Recording {
         Ok(())
     }
 
-    pub fn stop(mut self) -> Result<()> {
+    pub fn stop(mut self) -> Result<String> {
         self.fill_gap()?;
         self.part
             .take()
@@ -395,6 +395,18 @@ pub fn rename(root: &Path, id: &str, name: String) -> Result<()> {
     );
     let mut take = get(root, id)?;
     take.name = name.into();
+    save_json(&take.metadata(root), &take)
+}
+
+pub fn rename_marker(root: &Path, id: &str, index: usize, label: String) -> Result<()> {
+    let label: String = label.trim().chars().take(100).filter(|c| *c != '\0').collect();
+    ensure!(
+        !label.is_empty(),
+        "Enter a marker label between 1 and 100 characters"
+    );
+    let mut take = get(root, id)?;
+    let marker = take.markers.get_mut(index).context("Marker not found")?;
+    marker.label = label;
     save_json(&take.metadata(root), &take)
 }
 
@@ -493,7 +505,7 @@ pub fn trim(root: &Path, take: &Take, start: u64, end: u64, replace: bool) -> Re
         let durable = root.join(format!("{}.pcm.partial", result.id));
         fs::rename(&path, &durable)?;
         save_json(&root.join(format!("{}.journal", result.id)), &result)?;
-        finish(root, result, &durable)
+        finish(root, result, &durable).map(|_| ())
     });
     if path.exists() {
         let _ = fs::remove_file(&path);
@@ -582,6 +594,10 @@ mod tests {
         assert_eq!(trimmed, right);
         assert_eq!(waveform(root, result)?.len(), 256);
         assert!(saved.path(root).exists());
+
+        rename_marker(root, &saved.id, 0, "  Intro note  ".into())?;
+        assert_eq!(get(root, &saved.id)?.markers[0].label, "Intro note");
+        assert!(rename_marker(root, &saved.id, 99, "Missing".into()).is_err());
         Ok(())
     }
 

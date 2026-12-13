@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+        Foundation::RPC_E_CHANGED_MODE,
         Media::Audio::*,
         System::Com::{
             CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -17,19 +18,27 @@ use windows::{
 const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 
-struct Com;
+struct Com {
+    uninitialize: bool,
+}
 impl Com {
     fn start() -> Result<Self> {
-        unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == RPC_E_CHANGED_MODE {
+            return Ok(Self {
+                uninitialize: false,
+            });
         }
-        Ok(Self)
+        hr.ok()?;
+        Ok(Self { uninitialize: true })
     }
 }
 impl Drop for Com {
     fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
+        if self.uninitialize {
+            unsafe {
+                CoUninitialize();
+            }
         }
     }
 }
@@ -290,5 +299,18 @@ pub fn capture_rms(milliseconds: u32) -> Result<(usize, f64)> {
                 (plus_squares / samples as f64).sqrt()
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+
+    #[test]
+    fn endpoints_work_on_sta_thread() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let list = endpoints().expect("endpoints should succeed on an STA thread");
+        let _ = list;
     }
 }

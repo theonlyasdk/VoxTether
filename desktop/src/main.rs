@@ -24,13 +24,45 @@ use session::App;
 use std::{path::PathBuf, time::Duration};
 use tauri::{
     Manager, State, WebviewWindowBuilder, WindowEvent,
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
 
 type Reply<T> = std::result::Result<T, String>;
 fn reply<T>(value: Result<T>) -> Reply<T> {
     value.map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> bool {
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        let _ = window.unmaximize();
+        false
+    } else {
+        let _ = window.maximize();
+        true
+    }
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
 }
 
 #[tauri::command]
@@ -45,24 +77,92 @@ fn set_visualization(app: State<App>, style: session::Visualization) -> Reply<()
     Ok(())
 }
 
+fn apply_window_theme(window: &tauri::WebviewWindow, theme: session::Theme) {
+    let target = match theme {
+        session::Theme::System => None,
+        session::Theme::Light => Some(tauri::Theme::Light),
+        session::Theme::Dark => Some(tauri::Theme::Dark),
+    };
+    let _ = window.set_theme(target);
+}
+
+#[tauri::command]
+fn set_theme(app: State<App>, window: tauri::WebviewWindow, theme: session::Theme) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.theme = theme))?;
+    apply_window_theme(&window, theme);
+    Ok(())
+}
+
 #[tauri::command]
 fn live_waveform(app: State<App>) -> Vec<f32> {
     app.0.status.lock().unwrap().waveform.to_vec()
 }
 
 #[tauri::command]
-fn set_close_to_tray(app: State<App>, enabled: bool) -> Reply<()> {
-    reply(app.persist(|prefs| prefs.close_to_tray = enabled))
+async fn measure_threshold(app: State<'_, App>) -> Reply<i32> {
+    let mut samples = Vec::with_capacity(50);
+    for _ in 0..50 {
+        let (stage, input) = {
+            let status = app.0.status.lock().unwrap();
+            (status.stage, status.input)
+        };
+        if stage != "Streaming" {
+            return Err("Connect your phone to measure the noise floor.".into());
+        }
+        samples.push(input);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    samples.sort_by(f32::total_cmp);
+    let p90 = samples[(samples.len() * 9) / 10].max(1e-5);
+    let db = (20.0 * p90.log10() + 4.0).round().clamp(-90.0, 0.0) as i32;
+    Ok(db)
+}
+
+#[derive(Clone)]
+struct TrayPrefs {
+    autostart: CheckMenuItem<tauri::Wry>,
+    close_to_tray: CheckMenuItem<tauri::Wry>,
+}
+
+#[tauri::command]
+fn set_close_to_tray(
+    app: State<App>,
+    tray_prefs: State<TrayPrefs>,
+    enabled: bool,
+) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.close_to_tray = enabled))?;
+    let _ = tray_prefs.close_to_tray.set_checked(enabled);
+    Ok(())
 }
 
 #[tauri::command]
 fn pairing_mode(app: State<App>, usb: bool) {
     let switching = {
         let status = app.0.status.lock().unwrap();
-        status.usb != usb && matches!(status.stage, "Connecting" | "Reconnecting" | "Pairing")
+        status.usb != usb
+            && matches!(
+                status.stage,
+                "Connecting" | "Reconnecting" | "Pairing" | "Error"
+            )
     };
     if switching {
-        let _ = app.close_link(true);
+        let _ = app.close_link_ex(true, false);
+    }
+    if usb {
+        let usb_ids: Vec<String> = app
+            .0
+            .prefs
+            .lock()
+            .unwrap()
+            .peers
+            .iter()
+            .filter(|peer| peer.usb)
+            .map(protocol::Peer::id)
+            .collect();
+        let mut suppressed = app.0.suppressed_peers.lock().unwrap();
+        for id in usb_ids {
+            suppressed.remove(&id);
+        }
     }
     *app.0.auto_usb.lock().unwrap() = usb;
     *app.0.invite.lock().unwrap() = None;
@@ -78,37 +178,62 @@ async fn pairing_poll(app: State<'_, App>, usb: bool) -> Reply<String> {
         return reply(pairing::wifi(&app));
     }
     let generation = *app.0.cancel.borrow();
-    if !*app.0.auto_usb.lock().unwrap() {
-        return Ok("Select USB again to resume automatic pairing.".into());
-    }
-    let result = tauri::async_runtime::spawn_blocking(pairing::probe)
+    let auto_usb = *app.0.auto_usb.lock().unwrap();
+    let has_wired = !app.0.wired.lock().unwrap().is_empty();
+    let poll = tauri::async_runtime::spawn_blocking(move || pairing::probe_usb(auto_usb, has_wired))
         .await
         .map_err(|e| e.to_string())?;
-    let (address, code) = reply(result)?;
+    let (address, code) = match poll {
+        pairing::UsbPoll::Status(message) => return Ok(message),
+        pairing::UsbPoll::Pair { address, code } => (address, code),
+    };
     if *app.0.cancel.borrow() != generation || !idle() || !*app.0.auto_usb.lock().unwrap() {
         return Ok(String::new());
     }
     let (pin, _) = reply(protocol::pairing_code(&code))?;
-    let known = app
-        .0
-        .prefs
-        .lock()
-        .unwrap()
-        .peers
-        .iter()
-        .any(|p| p.usb && p.address == address && p.pin == pin);
-    *app.0.auto_usb.lock().unwrap() = false;
-    reply(app.launch_link(address, "USB phone".into(), true, (!known).then_some(code)))?;
+    let matched = {
+        let prefs = app.0.prefs.lock().unwrap();
+        prefs
+            .peers
+            .iter()
+            .find(|p| p.usb && p.pin == pin)
+            .or_else(|| prefs.peers.iter().find(|p| p.pin == pin))
+            .cloned()
+    };
+    if let Some(peer) = &matched
+        && app.0.suppressed_peers.lock().unwrap().contains(&peer.id())
+    {
+        return Ok("Select USB again to reconnect.".into());
+    }
+    if matched.is_none() {
+        *app.0.auto_usb.lock().unwrap() = false;
+    }
+    let peer_name = matched
+        .as_ref()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "USB phone".into());
+    let peer_service = matched.as_ref().and_then(|p| p.service.clone());
+    let peer_id = matched.as_ref().map(protocol::Peer::id);
+    reply(app.launch_link(
+        address,
+        peer_name,
+        true,
+        matched.is_none().then_some(code),
+        peer_service,
+        peer_id,
+    ))?;
     Ok(String::new())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn connect(
     app: State<App>,
     address: String,
     name: String,
     usb: bool,
     code: Option<String>,
+    service: Option<String>,
+    peer_id: Option<String>,
 ) -> Reply<()> {
     let normalized = reply(protocol::parse_address(&address))?.to_string();
     let name = name.trim().chars().take(80).collect::<String>();
@@ -121,6 +246,8 @@ fn connect(
         },
         usb,
         code,
+        service,
+        peer_id,
     ))
 }
 
@@ -129,16 +256,36 @@ fn disconnect(app: State<App>) -> Reply<()> {
     reply(app.close_link(true))
 }
 
-#[tauri::command]
-fn forget(app: State<App>, address: String, usb: bool) -> Reply<()> {
-    let active = app.0.status.lock().unwrap().address == address;
-    if active {
-        reply(app.close_link(true))?;
+#[tauri::command(rename_all = "snake_case")]
+fn forget(app: State<App>, address: String, usb: bool, peer_id: Option<String>) -> Reply<()> {
+    let active_address = app.0.status.lock().unwrap().address.clone();
+    let matching_active = active_address == address
+        || peer_id.as_deref().is_some_and(|id| {
+            app.0
+                .prefs
+                .lock()
+                .unwrap()
+                .peers
+                .iter()
+                .any(|peer| peer.usb == usb && peer.id() == id && peer.address == active_address)
+        });
+    if matching_active {
+        reply(app.close_link_ex(true, false))?;
+    }
+    if let Some(id) = peer_id.as_deref() {
+        app.0.suppressed_peers.lock().unwrap().remove(id);
     }
     reply(app.persist(|prefs| {
-        prefs
-            .peers
-            .retain(|peer| peer.address != address || peer.usb != usb)
+        prefs.peers.retain(|peer| {
+            if peer.usb != usb {
+                return true;
+            }
+            if let Some(id) = peer_id.as_deref() {
+                peer.id() != id
+            } else {
+                peer.address != address
+            }
+        });
     }))
 }
 
@@ -203,9 +350,11 @@ async fn usb_accessory() -> Reply<()> {
 }
 
 #[tauri::command]
-fn set_autostart(app: State<App>, enabled: bool) -> Reply<()> {
+fn set_autostart(app: State<App>, tray_prefs: State<TrayPrefs>, enabled: bool) -> Reply<()> {
     reply(configure_autostart(enabled))?;
-    reply(app.persist(|prefs| prefs.autostart = enabled))
+    reply(app.persist(|prefs| prefs.autostart = enabled))?;
+    let _ = tray_prefs.autostart.set_checked(enabled);
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -330,8 +479,18 @@ fn rename_take(app: State<App>, id: String, name: String) -> Reply<()> {
 }
 
 #[tauri::command]
+fn rename_marker(app: State<App>, id: String, index: usize, label: String) -> Reply<()> {
+    reply(recording::rename_marker(&app.0.recordings, &id, index, label))
+}
+
+#[tauri::command]
 fn delete_take(app: State<App>, id: String) -> Reply<()> {
-    reply(recording::delete(&app.0.recordings, &id))
+    reply(recording::delete(&app.0.recordings, &id))?;
+    let mut last = app.0.last_take_id.lock().unwrap();
+    if last.as_deref() == Some(id.as_str()) {
+        *last = None;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -446,6 +605,14 @@ fn open_link(destination: String) -> Reply<()> {
     open::that(url).map_err(|error| error.to_string())
 }
 
+fn show_main_window(handle: &tauri::AppHandle) {
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 fn quit_app(handle: &tauri::AppHandle) {
     let state = handle.state::<App>();
     let _ = state.close_link(false);
@@ -486,13 +653,25 @@ fn entry() -> Result<()> {
     }
     let hidden = args.iter().any(|arg| arg == "--tray");
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|handle, args, _cwd| {
+            if !args.iter().any(|arg| arg == "--tray") {
+                show_main_window(handle);
+            }
+        }))
         .invoke_handler(tauri::generate_handler![
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
+            window_drag,
             snapshot,
             pairing_mode,
             pairing_poll,
             set_close_to_tray,
             set_visualization,
+            set_theme,
             live_waveform,
+            measure_threshold,
             connect,
             disconnect,
             forget,
@@ -512,6 +691,7 @@ fn entry() -> Result<()> {
             library,
             playback,
             rename_take,
+            rename_marker,
             delete_take,
             trim_take,
             export_take,
@@ -539,15 +719,54 @@ fn entry() -> Result<()> {
             } else {
                 builder.data_directory(root.join("WebView"))
             };
-            builder.build()?;
+            let window = builder.build()?;
             app.manage(state.clone());
+            let (autostart_enabled, close_to_tray_enabled, theme) = {
+                let prefs = state.0.prefs.lock().unwrap();
+                (prefs.autostart, prefs.close_to_tray, prefs.theme)
+            };
+            apply_window_theme(&window, theme);
             let open = MenuItem::with_id(app, "open", "Open VoxTether", true, None::<&str>)?;
             let mute =
                 MenuItem::with_id(app, "mute", "Toggle microphone mute", true, None::<&str>)?;
             let stop =
                 MenuItem::with_id(app, "disconnect", "Disconnect phone", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "autostart",
+                "Start at startup",
+                true,
+                autostart_enabled,
+                None::<&str>,
+            )?;
+            let close_to_tray_item = CheckMenuItem::with_id(
+                app,
+                "close_to_tray",
+                "Keep in tray",
+                true,
+                close_to_tray_enabled,
+                None::<&str>,
+            )?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "Quit VoxTether", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &mute, &stop, &quit])?;
+            app.manage(TrayPrefs {
+                autostart: autostart_item.clone(),
+                close_to_tray: close_to_tray_item.clone(),
+            });
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open,
+                    &mute,
+                    &stop,
+                    &sep1,
+                    &autostart_item,
+                    &close_to_tray_item,
+                    &sep2,
+                    &quit,
+                ],
+            )?;
             let icon = app
                 .default_window_icon()
                 .cloned()
@@ -559,15 +778,27 @@ fn entry() -> Result<()> {
                 .on_menu_event(|handle, event| {
                     let state = handle.state::<App>();
                     match event.id.as_ref() {
-                        "open" => {
-                            if let Some(window) = handle.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
+                        "open" => show_main_window(handle),
                         "mute" => state.toggle_mute(),
                         "disconnect" => {
                             let _ = state.close_link(true);
+                        }
+                        "autostart" => {
+                            let next = !state.0.prefs.lock().unwrap().autostart;
+                            if configure_autostart(next).is_ok() {
+                                let _ = state.persist(|prefs| prefs.autostart = next);
+                            }
+                            let actual = state.0.prefs.lock().unwrap().autostart;
+                            let _ = handle.state::<TrayPrefs>().autostart.set_checked(actual);
+                        }
+                        "close_to_tray" => {
+                            let next = !state.0.prefs.lock().unwrap().close_to_tray;
+                            let _ = state.persist(|prefs| prefs.close_to_tray = next);
+                            let actual = state.0.prefs.lock().unwrap().close_to_tray;
+                            let _ = handle
+                                .state::<TrayPrefs>()
+                                .close_to_tray
+                                .set_checked(actual);
                         }
                         "quit" => quit_app(handle),
                         _ => {}
@@ -589,7 +820,7 @@ fn entry() -> Result<()> {
                 }
             });
             shortcuts::start(state.clone());
-            state.resume_last();
+            state.start_autoconnect();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -633,7 +864,7 @@ fn verify_receiver(args: &[String]) -> Result<()> {
         std::io::stdin().read_line(&mut line)?;
         Some(line)
     };
-    state.launch_link(address, "Android phone".into(), usb, code)?;
+    state.launch_link(address, "Android phone".into(), usb, code, None, None)?;
     let start = std::time::Instant::now();
     let mut started = false;
     let mut pausing = false;
