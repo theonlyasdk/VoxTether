@@ -68,6 +68,8 @@ internal data class HostState(
     val pcStatus: String = "",
     val muted: Boolean = false,
     val rttMs: Int? = null,
+    val peerVersion: String = "",
+    val versionMismatch: Boolean = false,
     val problem: String = "",
 )
 
@@ -349,6 +351,9 @@ class HostService : Service() {
         val id = auth.optString("id")
         check(id.matches(Regex("[a-f0-9]{32}")))
         val label = auth.optString("name").take(80).ifBlank { "Desktop" }
+        val localVersion = appVersionName()
+        val peerAppVersion = auth.optString("app_version").trim().take(32)
+        val versionMismatch = peerAppVersion != localVersion
         val supplied = Base64.decode(auth.optString("proof"), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val existing = peers.getString(id, null)?.let { Base64.decode(it, Base64.URL_SAFE) }
         var nextSecret = secret
@@ -378,7 +383,8 @@ class HostService : Service() {
                 JSONObject()
                     .put("token", encode(token))
                     .put("name", deviceLabel())
-                    .put("service", serviceIdentity()),
+                    .put("service", serviceIdentity())
+                    .put("app_version", localVersion),
             )
         } else {
             if (existing == null || !MessageDigest.isEqual(existing, supplied)) {
@@ -389,14 +395,23 @@ class HostService : Service() {
                 JSONObject()
                     .put("accepted", true)
                     .put("name", deviceLabel())
-                    .put("service", serviceIdentity()),
+                    .put("service", serviceIdentity())
+                    .put("app_version", localVersion),
             )
         }
         if (disconnectRequested.compareAndSet(true, false) || !running) {
             runCatching { output.control(JSONObject().put("disconnect", true)) }
             return nextSecret
         }
-        state.update { it.copy(stage = "Connected", client = label, code = "") }
+        state.update {
+            it.copy(
+                stage = "Connected",
+                client = label,
+                code = "",
+                peerVersion = peerAppVersion,
+                versionMismatch = versionMismatch,
+            )
+        }
         val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoxTether:Streaming")
         wakeLock = lock
         lock.acquire()

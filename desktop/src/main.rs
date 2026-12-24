@@ -15,6 +15,7 @@ mod protocol;
 mod recording;
 mod session;
 mod shortcuts;
+mod updater;
 mod voice;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -134,6 +135,108 @@ fn set_close_to_tray(
     reply(app.persist(|prefs| prefs.close_to_tray = enabled))?;
     let _ = tray_prefs.close_to_tray.set_checked(enabled);
     Ok(())
+}
+
+#[tauri::command]
+fn set_suppress_version_warning(app: State<App>, suppressed: bool) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.suppress_version_warning = suppressed))
+}
+
+#[tauri::command]
+fn set_auto_update(app: State<App>, enabled: bool) -> Reply<()> {
+    reply(app.persist(|prefs| prefs.auto_update = enabled))
+}
+
+#[tauri::command]
+async fn check_updates(app: State<'_, App>) -> Reply<Option<updater::UpdateInfo>> {
+    {
+        let mut update = app.0.update.lock().unwrap();
+        if update.checking || update.downloading {
+            return Ok(update.available.clone());
+        }
+        update.checking = true;
+        update.error.clear();
+        update.message = "Checking for updates…".into();
+    }
+    let result = updater::check_latest_release().await;
+    let mut update = app.0.update.lock().unwrap();
+    update.checking = false;
+    match result {
+        Ok(Some(info)) => {
+            update.message = format!("Update available: v{}", info.version);
+            update.available = Some(info.clone());
+            Ok(Some(info))
+        }
+        Ok(None) => {
+            update.available = None;
+            update.message = format!("Up to date (v{})", updater::APP_VERSION);
+            Ok(None)
+        }
+        Err(err) => {
+            let msg = format!("{err:#}");
+            update.error = msg.clone();
+            update.message = msg.clone();
+            Err(msg)
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_update(handle: tauri::AppHandle, app: State<'_, App>) -> Reply<()> {
+    let info = {
+        let mut update = app.0.update.lock().unwrap();
+        if update.downloading {
+            return Ok(());
+        }
+        let info = update
+            .available
+            .clone()
+            .ok_or_else(|| "No update available".to_string())?;
+        update.downloading = true;
+        update.downloaded_bytes = 0;
+        update.total_bytes = (info.size > 0).then_some(info.size);
+        update.error.clear();
+        update.message = "Downloading update…".into();
+        info
+    };
+    let state = app.inner().clone();
+    let result = updater::download_and_launch(&info, |downloaded, total| {
+        let mut update = state.0.update.lock().unwrap();
+        update.downloaded_bytes = downloaded;
+        if total.is_some() {
+            update.total_bytes = total;
+        }
+    })
+    .await;
+    match result {
+        Ok(should_exit) => {
+            {
+                let mut update = app.0.update.lock().unwrap();
+                update.downloading = false;
+                update.message = if should_exit {
+                    "Launching installer…".into()
+                } else {
+                    "Opened release page in browser.".into()
+                };
+            }
+            if should_exit {
+                let exit_handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    quit_app(&exit_handle);
+                });
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let msg = format!("{err:#}");
+            let mut update = app.0.update.lock().unwrap();
+            update.downloading = false;
+            update.error = msg.clone();
+            update.message = msg.clone();
+            Err(msg)
+        }
+    }
 }
 
 #[tauri::command]
@@ -698,6 +801,10 @@ fn entry() -> Result<()> {
             pairing_mode,
             pairing_poll,
             set_close_to_tray,
+            set_suppress_version_warning,
+            set_auto_update,
+            check_updates,
+            install_update,
             set_visualization,
             set_theme,
             live_waveform,
@@ -854,6 +961,17 @@ fn entry() -> Result<()> {
             });
             shortcuts::start(state.clone());
             state.start_autoconnect();
+            if state.0.prefs.lock().unwrap().auto_update {
+                let update_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if let Ok(Some(info)) = updater::check_latest_release().await {
+                        let mut update = update_state.0.update.lock().unwrap();
+                        update.message = format!("Update available: v{}", info.version);
+                        update.available = Some(info);
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -9,11 +9,16 @@ type Device = { name: string; address: string; usb: boolean; service: string | n
 type Endpoint = { name: string; id: string; };
 type Take = { id: string; name: string; created: number; size: number; format: Format; frames: number; container: string;
   processed: boolean; markers: { frame: number; label: string }[]; };
-type Snapshot = { devices: Device[]; peers: Device[]; endpoints: Endpoint[]; selected_output: string | null; capture_name: string;
+type UpdateInfo = { version: string; notes: string; asset_name: string; download_url: string; size: number; html_url: string; install_kind: string; };
+type UpdateState = { checking: boolean; downloading: boolean; downloaded_bytes: number; total_bytes: number | null; available: UpdateInfo | null; message: string; error: string; };
+type Snapshot = { app_version: string; devices: Device[]; peers: Device[]; endpoints: Endpoint[]; selected_output: string | null; capture_name: string;
   status: { stage: string; name: string; usb: boolean; address: string; format: Format | null; input: number; output: number;
-    muted: boolean; manual_mute: boolean; problem: string; dsp_ms: number; denoiser: string; compute_ms: number; jitter_ms: number; rtt_ms: number | null; };
+    muted: boolean; manual_mute: boolean; problem: string; dsp_ms: number; denoiser: string; compute_ms: number; jitter_ms: number; rtt_ms: number | null;
+    peer_version: string | null; version_mismatch: boolean; };
   output_device: { format: string; buffer_ms: number; underruns: number; problem: string; };
-  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean; resume_usb: boolean; visualization: string; theme: "system" | "light" | "dark"; shortcut_problem: string;
+  audio: AudioSettings; hotkeys: { mute: string; talk: string; marker: string }; autostart: boolean; close_to_tray: boolean;
+  suppress_version_warning: boolean; auto_update: boolean; update: UpdateState;
+  resume_usb: boolean; visualization: string; theme: "system" | "light" | "dark"; shortcut_problem: string;
   recording: [number, boolean] | null; saving: boolean; last_take_id: string | null; recording_problem: string;
 };
 
@@ -80,6 +85,8 @@ let wasSaving = false;
 let showSavedTake = false;
 let markerTimer = 0;
 let holdingMute = false;
+let warnedMismatchSession = "";
+let promptedUpdateVersion = "";
 const deviceButtonMap = new WeakMap<HTMLElement, { device: Device; kind: "ready" | "new" | "offline" }>();
 
 function fitMiddleEllipsis(el: HTMLElement, fullText: string) {
@@ -407,13 +414,90 @@ function render(state: Snapshot) {
   write("processing", streaming ? [status.denoiser, status.dsp_ms + " ms delay",
     status.compute_ms.toFixed(2) + " ms processing per block"].filter(Boolean).join(" · ") : "");
   write("shortcut-status", state.shortcut_problem);
-  const next = JSON.stringify([state.hotkeys, state.autostart, state.close_to_tray]);
+  write("app-version", `v${state.app_version}`);
+  renderUpdateState(state);
+  if (status.stage === "Idle" || status.stage === "Searching") {
+    warnedMismatchSession = "";
+  }
+  const mismatchKey = `${status.address}:${status.peer_version ?? ""}`;
+  const versionModal = get<HTMLDialogElement>("version-dialog");
+  const updateModal = get<HTMLDialogElement>("update-dialog");
+  if ((status.stage === "Connected" || status.stage === "Streaming") &&
+      status.version_mismatch &&
+      !state.suppress_version_warning &&
+      warnedMismatchSession !== mismatchKey &&
+      !versionModal.open &&
+      !updateModal.open) {
+    warnedMismatchSession = mismatchKey;
+    write(
+      "version-dialog-copy",
+      status.peer_version
+        ? `Desktop is running v${state.app_version} while the phone is running v${status.peer_version}. Update both apps for the best compatibility.`
+        : `Your phone is running an older version of VoxTether while desktop is running v${state.app_version}. Update both apps for the best compatibility.`,
+    );
+    get<HTMLInputElement>("version-dont-show").checked = false;
+    versionModal.showModal();
+  }
+  const next = JSON.stringify([state.hotkeys, state.autostart, state.close_to_tray, state.auto_update]);
   if (next !== controlsKey) {
     controlsKey = next;
     for (const [key, val] of Object.entries(state.hotkeys)) get<HTMLSelectElement>(`key-${key}`).value = val;
     get<HTMLInputElement>("autostart").checked = state.autostart;
     get<HTMLInputElement>("close-to-tray").checked = state.close_to_tray;
+    get<HTMLInputElement>("auto-update").checked = state.auto_update;
   }
+}
+
+function renderUpdateState(state: Snapshot) {
+  const upd = state.update;
+  const badgeText = upd.downloading
+    ? "Downloading…"
+    : upd.checking
+      ? "Checking…"
+      : upd.available
+        ? `v${upd.available.version} available`
+        : upd.message;
+  write("update-badge", badgeText);
+
+  const updateModal = get<HTMLDialogElement>("update-dialog");
+  if (upd.available && promptedUpdateVersion !== upd.available.version && !updateModal.open && !get<HTMLDialogElement>("version-dialog").open) {
+    promptedUpdateVersion = upd.available.version;
+    openUpdateDialog(state.app_version, upd.available);
+  }
+  if (updateModal.open) {
+    const progress = get<HTMLProgressElement>("update-progress");
+    const progressText = get("update-progress-text");
+    const installBtn = get<HTMLButtonElement>("update-install");
+    const laterBtn = get<HTMLButtonElement>("update-later");
+    progress.hidden = !upd.downloading;
+    progressText.hidden = !upd.downloading;
+    installBtn.disabled = upd.downloading;
+    laterBtn.disabled = upd.downloading;
+    if (upd.downloading) {
+      if (upd.total_bytes && upd.total_bytes > 0) {
+        progress.value = Math.min(1, upd.downloaded_bytes / upd.total_bytes);
+        write("update-progress-text", `${size(upd.downloaded_bytes)} of ${size(upd.total_bytes)}`);
+      } else {
+        progress.removeAttribute("value");
+        write("update-progress-text", `${size(upd.downloaded_bytes)} downloaded`);
+      }
+    }
+    write("update-error", upd.error);
+  }
+}
+
+function openUpdateDialog(currentVersion: string, info: UpdateInfo) {
+  write("update-dialog-copy", `VoxTether v${info.version} is available (current v${currentVersion}).`);
+  const notes = get("update-notes");
+  notes.hidden = !info.notes;
+  if (info.notes) notes.textContent = info.notes.slice(0, 500);
+  write("update-error", "");
+  get<HTMLProgressElement>("update-progress").hidden = true;
+  get("update-progress-text").hidden = true;
+  buttonState("update-install", "export", info.install_kind === "browser_fallback" ? "Open release page" : "Download & install");
+  get<HTMLButtonElement>("update-install").disabled = false;
+  get<HTMLButtonElement>("update-later").disabled = false;
+  get<HTMLDialogElement>("update-dialog").showModal();
 }
 function level(value: number) { return Math.sqrt(Math.min(1, Math.max(0, value))); }
 
@@ -777,6 +861,31 @@ get("open-effects").onclick = () => navigateTo("effects");
 get("mode").onchange = () => effects.setMode(value("mode"));
 get("quick-suppression").onchange = () => effects.noise(checked("quick-suppression"));
 get("close-to-tray").onchange = () => void run(() => call("set_close_to_tray", { enabled: checked("close-to-tray") }));
+get("auto-update").onchange = () => void run(() => call("set_auto_update", { enabled: checked("auto-update") }));
+get("version-dialog").addEventListener("close", () => {
+  if (checked("version-dont-show")) {
+    void run(() => call("set_suppress_version_warning", { suppressed: true }));
+  }
+});
+get("check-updates").onclick = () => void run(async () => {
+  write("update-badge", "Checking…");
+  const info = await call<UpdateInfo | null>("check_updates");
+  if (info && cache) {
+    promptedUpdateVersion = info.version;
+    openUpdateDialog(cache.app_version, info);
+  }
+});
+get("update-install").onclick = () => {
+  void call("install_update")
+    .then(() => {
+      if (cache?.update.available?.install_kind === "browser_fallback") {
+        get<HTMLDialogElement>("update-dialog").close();
+      }
+    })
+    .catch((problem) => {
+      write("update-error", String(problem));
+    });
+};
 for (const key of ["mute", "talk", "marker"]) {
   const select = get<HTMLSelectElement>(`key-${key}`);
   for (let i = 1; i <= 12; i++) select.add(new Option(`F${i}`, `F${i}`));

@@ -33,6 +33,8 @@ pub struct Preferences {
     pub close_to_tray: bool,
     pub visualization: Visualization,
     pub theme: Theme,
+    pub suppress_version_warning: bool,
+    pub auto_update: bool,
 }
 
 impl Default for Preferences {
@@ -48,6 +50,8 @@ impl Default for Preferences {
             close_to_tray: true,
             visualization: Visualization::Bars,
             theme: Theme::System,
+            suppress_version_warning: false,
+            auto_update: true,
         }
     }
 }
@@ -87,6 +91,8 @@ pub struct Status {
     pub denoiser: &'static str,
     pub jitter_ms: f64,
     pub rtt_ms: Option<u64>,
+    pub peer_version: Option<String>,
+    pub version_mismatch: bool,
 }
 
 impl Default for Status {
@@ -108,6 +114,8 @@ impl Default for Status {
             denoiser: "",
             jitter_ms: 0.0,
             rtt_ms: None,
+            peer_version: None,
+            version_mismatch: false,
         }
     }
 }
@@ -142,10 +150,12 @@ pub struct Inner {
     pub suppressed_peers: Mutex<HashSet<String>>,
     pub style_changed: tokio::sync::Notify,
     pub cancel: watch::Sender<u64>,
+    pub update: Mutex<crate::updater::UpdateState>,
 }
 
 #[derive(Serialize)]
 pub struct Snapshot {
+    pub app_version: &'static str,
     pub resume_usb: bool,
     pub devices: Vec<Device>,
     pub peers: Vec<Device>,
@@ -158,6 +168,9 @@ pub struct Snapshot {
     pub shortcut_problem: String,
     pub autostart: bool,
     pub close_to_tray: bool,
+    pub suppress_version_warning: bool,
+    pub auto_update: bool,
+    pub update: crate::updater::UpdateState,
     pub visualization: Visualization,
     pub theme: Theme,
     pub recording: Option<(f64, bool)>,
@@ -229,6 +242,7 @@ impl App {
             suppressed_peers: Mutex::default(),
             style_changed: tokio::sync::Notify::new(),
             cancel: watch::channel(0).0,
+            update: Mutex::default(),
         }));
         let weak = Arc::downgrade(&app.0);
         std::thread::spawn(move || {
@@ -289,6 +303,7 @@ impl App {
             || (prefs.audio.mode == Mode::PushToTalk && !*self.0.ptt_held.lock().unwrap())
             || (prefs.audio.mode == Mode::PushToMute && *self.0.ptt_held.lock().unwrap());
         Snapshot {
+            app_version: crate::updater::APP_VERSION,
             resume_usb: *self.0.auto_usb.lock().unwrap(),
             devices,
             peers,
@@ -301,6 +316,9 @@ impl App {
             shortcut_problem: crate::shortcuts::limitation(),
             autostart: prefs.autostart,
             close_to_tray: prefs.close_to_tray,
+            suppress_version_warning: prefs.suppress_version_warning,
+            auto_update: prefs.auto_update,
+            update: self.0.update.lock().unwrap().clone(),
             visualization: prefs.visualization,
             theme: prefs.theme,
             recording: self
@@ -837,7 +855,10 @@ impl App {
             token: None,
             name: established.auth_name.clone(),
             service: established.auth_service.clone(),
+            app_version: established.auth_version.clone(),
         };
+        let peer_version = established.auth_version.clone();
+        let version_mismatch = peer_version.as_deref() != Some(crate::updater::APP_VERSION);
         let Ok((peer_name, _)) =
             self.persist_authenticated(established.endpoint, usb, name, &mut credential, auth)
         else {
@@ -853,6 +874,8 @@ impl App {
             address: established.endpoint.to_string(),
             name: peer_name.clone(),
             usb,
+            peer_version,
+            version_mismatch,
             ..Status::default()
         };
         let state = self.clone();
@@ -947,6 +970,7 @@ impl App {
                 auth_token: auth.token,
                 auth_name: auth.name,
                 auth_service: auth.service,
+                auth_version: auth.app_version,
                 _forward: forward,
                 #[cfg(target_os = "macos")]
                 _relay: relay,
@@ -1037,12 +1061,16 @@ impl App {
         let Established {
             stream,
             endpoint,
+            auth_version,
             _forward,
             #[cfg(target_os = "macos")]
             _relay,
             ..
         } = established;
-        let result = self.stream(stream, endpoint, peer_name.clone(), usb).await;
+        let version_mismatch = auth_version.as_deref() != Some(crate::updater::APP_VERSION);
+        let result = self
+            .stream(stream, endpoint, peer_name.clone(), usb, auth_version, version_mismatch)
+            .await;
         drop(_forward);
         #[cfg(target_os = "macos")]
         drop(_relay);
@@ -1110,6 +1138,7 @@ impl App {
                             token: established.auth_token.take(),
                             name: established.auth_name.clone(),
                             service: established.auth_service.clone(),
+                            app_version: established.auth_version.clone(),
                         };
                         let peer_name = match self.persist_authenticated(
                             endpoint,
@@ -1127,13 +1156,16 @@ impl App {
                         backoff = 500;
                         let Established {
                             stream,
+                            auth_version,
                             _forward,
                             #[cfg(target_os = "macos")]
                             _relay,
                             ..
                         } = established;
+                        let version_mismatch =
+                            auth_version.as_deref() != Some(crate::updater::APP_VERSION);
                         let stream_result = self
-                            .stream(stream, endpoint, peer_name, usb)
+                            .stream(stream, endpoint, peer_name, usb, auth_version, version_mismatch)
                             .await;
                         drop(_forward);
                         #[cfg(target_os = "macos")]
@@ -1229,6 +1261,8 @@ impl App {
         endpoint: SocketAddr,
         name: String,
         usb: bool,
+        peer_version: Option<String>,
+        version_mismatch: bool,
     ) -> Result<StreamEnd> {
         let (mut reader, mut writer) = tokio::io::split(stream);
         let (wave_tx, mut wave_rx) = tokio::sync::mpsc::channel::<f32>(64);
@@ -1355,6 +1389,8 @@ impl App {
                             name: name.clone(),
                             usb,
                             format: Some(new),
+                            peer_version: peer_version.clone(),
+                            version_mismatch,
                             ..Status::default()
                         };
                     }
@@ -1686,6 +1722,7 @@ struct Established {
     auth_token: Option<String>,
     auth_name: Option<String>,
     auth_service: Option<String>,
+    auth_version: Option<String>,
     _forward: Option<crate::pairing::Forward>,
     #[cfg(target_os = "macos")]
     _relay: Option<crate::accessory_mac::Relay>,
@@ -1774,7 +1811,7 @@ mod tests {
             Ok(())
         };
         tokio::select! {
-            result = app.stream(stream, tunnel.0, peer.name.clone(), true) => {
+            result = app.stream(stream, tunnel.0, peer.name.clone(), true, None, false) => {
                 result?;
                 bail!("Phone disconnected during verification")
             },
@@ -2090,5 +2127,83 @@ mod tests {
         let peers = vec![wifi.clone()];
         let matched = find_peer(&peers, "192.168.42.10:41873", true, None, "USB tethered phone", None).unwrap();
         assert_eq!(matched.pin, [1; 32]);
+    }
+
+    #[tokio::test]
+    async fn auth_exchanges_app_version_and_flags_mismatch_without_error() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = App::new(temp.path().to_path_buf())?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let (server, peer) = test_server_and_peer(address, Some("svc-ver"), false)?;
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let mut tls = acceptor.accept(tcp).await?;
+            let Frame::Control(auth) = protocol::read_frame(&mut tls, &mut Vec::new()).await? else {
+                panic!("expected auth control frame");
+            };
+            assert_eq!(
+                auth.get("app_version").and_then(serde_json::Value::as_str),
+                Some(crate::updater::APP_VERSION)
+            );
+            protocol::control(
+                &mut tls,
+                json!({
+                    "accepted": true,
+                    "name": "VoxTether · VersionTest",
+                    "service": "svc-ver",
+                    "app_version": "0.1.0"
+                }),
+            )
+            .await?;
+            protocol::control(
+                &mut tls,
+                json!({
+                    "format": {
+                        "rate": 48000,
+                        "channels": 1,
+                        "sample": "s16",
+                        "source": "MIC",
+                        "raw": false,
+                        "route": "Built-in",
+                        "profile": "Balanced",
+                        "mono_playout": false,
+                        "effects": ""
+                    }
+                }),
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let mut creds = Credentials::from_peer(&peer);
+        let established = app
+            .dial_and_authenticate(address, None, false, &mut creds, Duration::from_secs(2))
+            .await
+            .map_err(|_| anyhow::anyhow!("dial failed"))?;
+        assert_eq!(established.auth_version.as_deref(), Some("0.1.0"));
+        let mut name = peer.name.clone();
+        assert!(app.commit_autoconnect(established, false, &mut name, creds));
+
+        for _ in 0..40 {
+            let snap = app.snapshot();
+            if snap.status.stage == "Streaming" {
+                assert_eq!(snap.status.peer_version.as_deref(), Some("0.1.0"));
+                assert!(snap.status.version_mismatch);
+                assert!(snap.status.problem.is_empty());
+                break;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+        let snap = app.snapshot();
+        assert_eq!(snap.status.stage, "Streaming");
+        assert!(snap.status.version_mismatch);
+        assert!(snap.status.problem.is_empty());
+        let _ = app.close_link(true);
+        server_task.await??;
+        Ok(())
     }
 }

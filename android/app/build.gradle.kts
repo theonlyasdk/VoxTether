@@ -2,6 +2,17 @@ plugins {
     id("com.android.application") version "9.4.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.20"
 }
+val sharedVersionFile = file("../../shared/version.txt")
+val appVersion = if (sharedVersionFile.exists()) {
+    sharedVersionFile.readText().trim().ifEmpty { "0.3.0" }
+} else {
+    "0.3.0"
+}
+val versionParts = appVersion.trimStart('v', 'V').substringBefore('-').split('.')
+val computedVersionCode = (versionParts.getOrNull(0)?.toIntOrNull() ?: 0) * 10000 +
+    (versionParts.getOrNull(1)?.toIntOrNull() ?: 0) * 100 +
+    (versionParts.getOrNull(2)?.toIntOrNull() ?: 0)
+
 android {
     namespace = "com.asdk.voxtether"
     compileSdk = 37
@@ -9,8 +20,8 @@ android {
         applicationId = "com.asdk.voxtether"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = maxOf(3, computedVersionCode)
+        versionName = appVersion
     }
     buildFeatures { compose = true }
     sourceSets["main"].assets.srcDir("../../shared")

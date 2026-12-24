@@ -105,6 +105,7 @@ pub struct AuthInfo {
     pub token: Option<String>,
     pub name: Option<String>,
     pub service: Option<String>,
+    pub app_version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -295,7 +296,14 @@ pub async fn authenticate(
 ) -> Result<AuthInfo> {
     control(
         stream,
-        json!({"version":1,"id":id,"name":name,"proof":proof,"pair":pair}),
+        json!({
+            "version": 1,
+            "app_version": crate::updater::APP_VERSION,
+            "id": id,
+            "name": name,
+            "proof": proof,
+            "pair": pair
+        }),
     )
     .await?;
     let mut buffer = Vec::new();
@@ -318,6 +326,12 @@ pub async fn authenticate(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| value.chars().take(120).collect());
+        let peer_version = response
+            .get("app_version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.chars().take(32).collect());
         if pair {
             let token = response
                 .get("token")
@@ -331,6 +345,7 @@ pub async fn authenticate(
                 token: Some(token.to_owned()),
                 name: peer_name,
                 service: peer_service,
+                app_version: peer_version,
             });
         }
         if response.get("accepted").and_then(Value::as_bool) == Some(true) {
@@ -338,6 +353,7 @@ pub async fn authenticate(
                 token: None,
                 name: peer_name,
                 service: peer_service,
+                app_version: peer_version,
             });
         }
     }

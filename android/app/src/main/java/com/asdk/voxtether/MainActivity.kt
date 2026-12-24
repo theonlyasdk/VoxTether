@@ -5,16 +5,22 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
@@ -29,11 +35,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -58,21 +61,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -94,6 +93,18 @@ class MainActivity : ComponentActivity() {
             val result = runCatching { readQrImage(contentResolver, uri) }.getOrNull()
             if (result == null) scanMessage = "Couldn’t read a QR code. Choose a clear screenshot."
             else acceptQr(result)
+        }
+    }
+    private var pendingInstallApk: File? = null
+    private var onInstallPermissionResult: ((Boolean) -> Unit)? = null
+    private val installPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val allowed = packageManager.canRequestPackageInstalls()
+        onInstallPermissionResult?.invoke(allowed)
+        if (allowed) {
+            pendingInstallApk?.let { apk ->
+                pendingInstallApk = null
+                installUpdateApk(this, apk)
+            }
         }
     }
 
@@ -238,11 +249,71 @@ class MainActivity : ComponentActivity() {
             var menu by remember { mutableStateOf(false) }
             var showUsbHelp by remember { mutableStateOf(false) }
             var keepScreen by remember { mutableStateOf(prefs.getBoolean("keep", false)) }
+            var themeMode by remember { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
+            var oledBackground by remember { mutableStateOf(prefs.getBoolean("oled", false)) }
+            var autoUpdate by remember { mutableStateOf(prefs.getBoolean("auto_update", true)) }
+            var autoUpdateAttempted by rememberSaveable { mutableStateOf(false) }
+            var suppressVersionWarning by remember { mutableStateOf(prefs.getBoolean("suppress_version_warning", false)) }
+            var dismissedMismatchSession by remember { mutableStateOf("") }
+            var mismatchDontShowAgain by remember { mutableStateOf(false) }
+            val appVersion = remember { appVersionName() }
+            var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
+            var showUpdateDialog by remember { mutableStateOf(false) }
+            var checkingUpdate by remember { mutableStateOf(false) }
+            var updateStatus by remember { mutableStateOf("") }
+            var downloadingUpdate by remember { mutableStateOf(false) }
+            var downloadProgress by remember { mutableStateOf<Float?>(null) }
+            var updateError by remember { mutableStateOf("") }
+            var needsInstallPermission by remember { mutableStateOf(false) }
+            val uiScope = rememberCoroutineScope()
             val armed = state.stage in listOf("Searching", "Connected", "Streaming")
             LaunchedEffect(state.stage, state.address) {
                 hasPairedPeers = peerPrefs.all.isNotEmpty()
                 if (!armed && !sending) qrFlow = false
                 if (!armed || state.address != USB_DEBUG) showUsbHelp = false
+                if (state.stage == "Idle" || state.stage == "Searching") {
+                    dismissedMismatchSession = ""
+                    mismatchDontShowAgain = false
+                }
+            }
+            LaunchedEffect(autoUpdate) {
+                if (autoUpdate && !autoUpdateAttempted) {
+                    autoUpdateAttempted = true
+                    val now = System.currentTimeMillis()
+                    val last = prefs.getLong("last_update_check", 0L)
+                    if (now - last >= 6 * 3600_000L) {
+                        val found = runCatching { checkLatestRelease(appVersion) }.getOrNull()
+                        prefs.edit().putLong("last_update_check", now).apply()
+                        if (found != null) {
+                            availableUpdate = found
+                            updateStatus = "Update available: v${found.version}"
+                            showUpdateDialog = true
+                        }
+                    }
+                }
+            }
+            fun runManualUpdateCheck() {
+                if (checkingUpdate || downloadingUpdate) return
+                checkingUpdate = true
+                updateStatus = "Checking for updates…"
+                updateError = ""
+                uiScope.launch {
+                    val result = runCatching { checkLatestRelease(appVersion) }
+                    checkingUpdate = false
+                    prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
+                    result.onSuccess { found ->
+                        if (found != null) {
+                            availableUpdate = found
+                            updateStatus = "Update available: v${found.version}"
+                            showUpdateDialog = true
+                        } else {
+                            availableUpdate = null
+                            updateStatus = "Up to date (v$appVersion)"
+                        }
+                    }.onFailure { err ->
+                        updateStatus = err.message ?: "Couldn’t check for updates"
+                    }
+                }
             }
             LaunchedEffect(hasPairedPeers, autoHost, state.stage, mode, showScanner, qrFlow) {
                 if (hasPairedPeers && autoHost && !autoHostAttempted && state.stage == "Idle" &&
@@ -256,9 +327,21 @@ class MainActivity : ComponentActivity() {
                 if (keepScreen && armed) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-            val dark = isSystemInDarkTheme()
+            val systemDark = isSystemInDarkTheme()
+            val dark = when (themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
+            LaunchedEffect(dark) {
+                val barStyle = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
             val palette = tokens.getJSONObject(if (dark) "dark" else "light")
             fun color(name: String) = Color(android.graphics.Color.parseColor(palette.getString(name)))
+            val backgroundColor = if (dark && oledBackground) Color.Black else color("background")
+            val surfaceColor = if (dark && oledBackground) Color(0xFF0E1311) else color("surface")
             val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
                 primary = color("accent"), onPrimary = color("onInk"),
                 primaryContainer = color("accentContainer"), onPrimaryContainer = color("ink"),
@@ -266,14 +349,14 @@ class MainActivity : ComponentActivity() {
                 secondaryContainer = color("accentContainer"), onSecondaryContainer = color("ink"),
                 tertiary = color("live"), onTertiary = color("onInk"),
                 tertiaryContainer = color("alternate"), onTertiaryContainer = color("live"),
-                background = color("background"), onBackground = color("ink"),
-                surface = color("surface"), onSurface = color("ink"), onSurfaceVariant = color("muted"),
+                background = backgroundColor, onBackground = color("ink"),
+                surface = surfaceColor, onSurface = color("ink"), onSurfaceVariant = color("muted"),
                 surfaceVariant = color("alternate"), outline = color("muted"), outlineVariant = color("border"),
                 error = color("danger"), onError = color("onInk"), errorContainer = color("alternate"),
                 onErrorContainer = color("danger"), surfaceTint = Color.Transparent,
-                surfaceContainer = color("surface"), surfaceContainerLow = color("surface"),
+                surfaceContainer = surfaceColor, surfaceContainerLow = surfaceColor,
                 surfaceContainerHigh = color("alternate"), surfaceContainerHighest = color("alternate"),
-                surfaceContainerLowest = color("background"),
+                surfaceContainerLowest = backgroundColor,
             )
             val context = LocalContext.current
             val sans = remember { FontFamily(Font("instrument_sans.ttf", context.assets)) }
@@ -287,11 +370,16 @@ class MainActivity : ComponentActivity() {
                 large = RoundedCornerShape(radius.getInt("card").dp),
                 extraLarge = RoundedCornerShape(radius.getInt("sheet").dp))
             val typography = Typography(
-                headlineLarge = TextStyle(fontFamily = serif, fontSize = scale.getInt("headline").sp, lineHeight = 49.sp),
-                titleLarge = TextStyle(fontFamily = serif, fontSize = scale.getInt("title").sp),
-                bodyLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 22.sp),
-                bodyMedium = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 21.sp),
-                labelLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp, lineHeight = 20.sp),
+                headlineLarge = TextStyle(fontFamily = serif, fontSize = scale.getInt("headline").sp, lineHeight = 49.sp, letterSpacing = 0.sp),
+                titleLarge = TextStyle(fontFamily = serif, fontSize = scale.getInt("title").sp, letterSpacing = 0.sp),
+                titleMedium = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                titleSmall = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+                bodyLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 22.sp, letterSpacing = 0.sp),
+                bodyMedium = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 21.sp, letterSpacing = 0.sp),
+                bodySmall = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp, lineHeight = 19.sp, letterSpacing = 0.sp),
+                labelLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+                labelMedium = TextStyle(fontFamily = sans, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp),
+                labelSmall = TextStyle(fontFamily = sans, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
             )
             MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography) {
                 Scaffold(containerColor = scheme.background, contentWindowInsets = WindowInsets.safeDrawing) { content ->
@@ -299,13 +387,31 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize().padding(horizontal = padding)) {
                             Column(Modifier.fillMaxSize()) {
                                 if (page == "Settings") {
-                                    SettingsContent(prefs, state, keepScreen, { keepScreen = it }, autoHost, {
+                                    SettingsContent(prefs, keepScreen, { keepScreen = it }, autoHost, {
                                         autoHost = it
                                         prefs.edit().putBoolean("auto_host", it).apply()
                                     }, { hasPairedPeers = peerPrefs.all.isNotEmpty() }, open, armed, profile, visualization, {
                                         visualization = it
                                         prefs.edit().putString("visualization", it).putBoolean("stylePending", true).apply()
-                                    }) { profileMenu = true }
+                                    }, themeMode, oledBackground, appVersion, autoUpdate, {
+                                        autoUpdate = it
+                                        prefs.edit().putBoolean("auto_update", it).apply()
+                                    }, updateStatus, { runManualUpdateCheck() }) { profileMenu = true }
+                                } else if (page == "App theme") {
+                                    AppThemeContent(
+                                        themeMode = themeMode,
+                                        onThemeChange = { next ->
+                                            themeMode = next
+                                            prefs.edit().putString("theme", next).apply()
+                                        },
+                                        oled = oledBackground,
+                                        onOledChange = { enabled ->
+                                            oledBackground = enabled
+                                            prefs.edit().putBoolean("oled", enabled).apply()
+                                        },
+                                    )
+                                } else if (page == "Technical details") {
+                                    TechnicalDetailsContent(state, state.routedInputId ?: prefs.getInt("microphone", 0), appVersion)
                                 } else if (page == "Connection help") {
                                     ConnectionGuide(if (armed) state.mode else mode, { openTethering() }, back)
                                 } else if (page.isNotEmpty()) {
@@ -341,7 +447,7 @@ class MainActivity : ComponentActivity() {
                                             state.stage == "Streaming" -> "You’re live"
                                             state.stage == "Connected" -> "Connected"
                                             state.stage == "Error" -> "Connection error"
-                                            else -> "Your phone, your mic"
+                                            else -> "Ready to stream"
                                         }, style = typography.headlineLarge,
                                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                         Spacer(Modifier.height(8.dp))
@@ -405,21 +511,19 @@ class MainActivity : ComponentActivity() {
                                                             softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
                                                     Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
-                                                        val rttText = state.rttMs?.let { roundTrip -> "Link round trip $roundTrip ms" }
-                                                            ?: "Link round trip – ms"
+                                                        val rttText = state.rttMs?.let { latency -> "Connection latency $latency ms" }
+                                                            ?: "Connection latency – ms"
                                                         Text(rttText, style = metricStyle, maxLines = 1,
                                                             softWrap = false, overflow = TextOverflow.Ellipsis)
                                                     }
                                                     Spacer(Modifier.height(8.dp))
-                                                    HoldMuteButton(
+                                                    MuteButton(
                                                         muted = state.muted,
-                                                        onHoldStart = { command(HostService.MUTE) },
-                                                        onHoldEnd = { command(HostService.UNMUTE) },
+                                                        onToggle = {
+                                                            command(if (state.muted) HostService.UNMUTE else HostService.MUTE)
+                                                        },
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
-                                                    Spacer(Modifier.height(8.dp))
-                                                    ActionButton("Disconnect desktop", Icons.Outlined.LinkOff,
-                                                        { command(HostService.DISCONNECT) }, Modifier.fillMaxWidth())
                                                 }
                                             }
                                         }
@@ -574,7 +678,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (profileMenu && state.pairing.isEmpty()) {
                     QualitySheet(profile, prefs.getBoolean("mono", false), state.format,
-                        state.routedInputId ?: prefs.getInt("microphone", 0), { profileMenu = false }) {
+                        { profileMenu = false }) {
                         profile = it
                         prefs.edit().putString("profile", it).apply()
                         profileMenu = false
@@ -592,6 +696,168 @@ class MainActivity : ComponentActivity() {
                             }
                         })
                 }
+                val mismatchSessionKey = "${state.client}:${state.peerVersion}"
+                if ((state.stage == "Connected" || state.stage == "Streaming") &&
+                    state.versionMismatch &&
+                    !suppressVersionWarning &&
+                    dismissedMismatchSession != mismatchSessionKey &&
+                    state.pairing.isEmpty() &&
+                    !showUpdateDialog
+                ) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (mismatchDontShowAgain) {
+                                suppressVersionWarning = true
+                                prefs.edit().putBoolean("suppress_version_warning", true).apply()
+                            }
+                            dismissedMismatchSession = mismatchSessionKey
+                        },
+                        icon = { Icon(Icons.Outlined.WarningAmber, null, tint = scheme.primary) },
+                        title = { Text("Version mismatch") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    if (state.peerVersion.isNotBlank())
+                                        "Phone is running v$appVersion while desktop is running v${state.peerVersion}. Update both apps for the best compatibility."
+                                    else
+                                        "Desktop is running an older version of VoxTether while your phone is running v$appVersion. Update both apps for the best compatibility."
+                                )
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(shapes.small)
+                                        .clickable { mismatchDontShowAgain = !mismatchDontShowAgain }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = mismatchDontShowAgain,
+                                        onCheckedChange = { mismatchDontShowAgain = it },
+                                    )
+                                    Text("Don’t show again")
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            ActionButton(
+                                "Continue",
+                                Icons.Outlined.Check,
+                                {
+                                    if (mismatchDontShowAgain) {
+                                        suppressVersionWarning = true
+                                        prefs.edit().putBoolean("suppress_version_warning", true).apply()
+                                    }
+                                    dismissedMismatchSession = mismatchSessionKey
+                                },
+                                Modifier.fillMaxWidth(),
+                                ButtonDefaults.buttonColors(),
+                            )
+                        },
+                    )
+                }
+                val update = availableUpdate
+                if (showUpdateDialog && update != null) {
+                    AlertDialog(
+                        onDismissRequest = { if (!downloadingUpdate) showUpdateDialog = false },
+                        icon = { Icon(Icons.Outlined.SystemUpdate, null, tint = scheme.primary) },
+                        title = { Text("Update available") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("VoxTether v${update.version} is available (current v$appVersion).")
+                                if (update.notes.isNotBlank()) {
+                                    Text(
+                                        update.notes.take(450),
+                                        style = typography.labelLarge,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (downloadingUpdate) {
+                                    val progress = downloadProgress
+                                    if (progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text("${(progress * 100).toInt()}%", style = typography.labelLarge,
+                                            color = scheme.onSurfaceVariant)
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                                if (needsInstallPermission) {
+                                    Text(
+                                        "Allow VoxTether to install app updates in Android settings to finish.",
+                                        style = typography.labelLarge,
+                                        color = scheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (updateError.isNotBlank()) {
+                                    Text(updateError, style = typography.labelLarge, color = scheme.error)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (needsInstallPermission) {
+                                    ActionButton(
+                                        "Allow installs",
+                                        Icons.Outlined.Settings,
+                                        {
+                                            val intent = Intent(
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:$packageName"),
+                                            )
+                                            onInstallPermissionResult = { allowed ->
+                                                needsInstallPermission = !allowed
+                                                if (allowed) showUpdateDialog = false
+                                            }
+                                            installPermission.launch(intent)
+                                        },
+                                        Modifier.fillMaxWidth(),
+                                        ButtonDefaults.buttonColors(),
+                                    )
+                                } else {
+                                    ActionButton(
+                                        if (downloadingUpdate) "Downloading…" else "Download & install",
+                                        Icons.Outlined.Download,
+                                        {
+                                            if (downloadingUpdate) return@ActionButton
+                                            downloadingUpdate = true
+                                            downloadProgress = 0f
+                                            updateError = ""
+                                            uiScope.launch {
+                                                val result = runCatching {
+                                                    downloadUpdateApk(this@MainActivity, update, appVersion) { p ->
+                                                        downloadProgress = p
+                                                    }
+                                                }
+                                                downloadingUpdate = false
+                                                result.onSuccess { apk ->
+                                                    if (packageManager.canRequestPackageInstalls()) {
+                                                        showUpdateDialog = false
+                                                        installUpdateApk(this@MainActivity, apk)
+                                                    } else {
+                                                        pendingInstallApk = apk
+                                                        needsInstallPermission = true
+                                                    }
+                                                }.onFailure { err ->
+                                                    updateError = err.message ?: "Download failed"
+                                                }
+                                            }
+                                        },
+                                        Modifier.fillMaxWidth(),
+                                        ButtonDefaults.buttonColors(),
+                                    )
+                                }
+                                if (!downloadingUpdate) {
+                                    ActionButton("Later", Icons.Outlined.Close, { showUpdateDialog = false },
+                                        Modifier.fillMaxWidth())
+                                }
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -606,37 +872,22 @@ private fun formatSummary(format: JSONObject) =
     "${format.optInt("rate")} Hz · ${format.optString("sample")} PCM · ${format.optInt("channels")} ch"
 
 @Composable
-private fun HoldMuteButton(
+private fun MuteButton(
     muted: Boolean,
-    onHoldStart: () -> Unit,
-    onHoldEnd: () -> Unit,
+    onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var held by remember { mutableStateOf(false) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE && held) {
-                held = false
-                onHoldEnd()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            if (held) {
-                held = false
-                onHoldEnd()
-            }
-        }
-    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (held) 0.94f else 1f,
+        targetValue = if (pressed) 0.94f else 1f,
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-        label = "holdMuteScale",
+        label = "muteScale",
     )
     val colors = MaterialTheme.colorScheme
     Surface(
+        onClick = onToggle,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(100.dp),
         color = if (muted) colors.errorContainer else colors.secondaryContainer,
         contentColor = if (muted) colors.onErrorContainer else colors.onSecondaryContainer,
@@ -646,29 +897,8 @@ private fun HoldMuteButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(100.dp))
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    held = true
-                    onHoldStart()
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val active = event.changes.any { it.id == down.id && it.pressed }
-                            if (!active) break
-                            event.changes.forEach { if (it.id == down.id) it.consume() }
-                        }
-                    } finally {
-                        held = false
-                        onHoldEnd()
-                    }
-                }
-            }
             .semantics {
-                role = Role.Button
-                contentDescription = "Hold to mute microphone"
+                contentDescription = if (muted) "Tap to unmute microphone" else "Tap to mute microphone"
             },
     ) {
         Row(
@@ -679,7 +909,7 @@ private fun HoldMuteButton(
             Icon(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                if (muted) "Muted · Release" else "Hold to mute",
+                if (muted) "Muted · Tap to unmute" else "Tap to mute",
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false,
@@ -746,14 +976,28 @@ private fun ChoiceSheet(
     dismiss: () -> Unit,
     choose: (String) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.background,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    fun closeWith(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                action()
+            }
+        }
+    }
+    ModalBottomSheet(onDismissRequest = { if (!closing) dismiss() }, containerColor = MaterialTheme.colorScheme.background,
+        sheetState = sheetState) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 18.dp).verticalScroll(rememberScrollState())) {
             Text(title, Modifier.fillMaxWidth().padding(bottom = 18.dp),
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.titleLarge)
             RowGroup {
                 items.forEach { item ->
-                    SettingsRow(icon(item), item, null, { choose(item) }) {
+                    SettingsRow(icon(item), item, null, { closeWith { choose(item) } }) {
                         if (item == selected) Icon(Icons.Outlined.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
@@ -775,10 +1019,24 @@ private fun VisualizationSheet(
         "Dots" to Icons.Outlined.Grain,
         "Ribbon" to Icons.Outlined.Waves,
     )
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    fun closeWith(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                action()
+            }
+        }
+    }
     ModalBottomSheet(
-        onDismissRequest = dismiss,
+        onDismissRequest = { if (!closing) dismiss() },
         containerColor = MaterialTheme.colorScheme.background,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
     ) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 18.dp).verticalScroll(rememberScrollState())) {
             Text(
@@ -793,7 +1051,7 @@ private fun VisualizationSheet(
                         Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .clickable { choose(style) }
+                            .clickable { closeWith { choose(style) } }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -816,10 +1074,60 @@ private fun VisualizationSheet(
     }
 }
 
+private fun themeSummary(themeMode: String, oled: Boolean): String {
+    val label = when (themeMode) {
+        "light" -> "Light"
+        "dark" -> "Dark"
+        else -> "System"
+    }
+    return if (oled && themeMode != "light") "$label · OLED" else label
+}
+
+@Composable
+private fun AppThemeContent(
+    themeMode: String,
+    onThemeChange: (String) -> Unit,
+    oled: Boolean,
+    onOledChange: (Boolean) -> Unit,
+) {
+    val options = listOf(
+        Triple("system", "System", Icons.Outlined.BrightnessAuto),
+        Triple("light", "Light", Icons.Outlined.LightMode),
+        Triple("dark", "Dark", Icons.Outlined.DarkMode),
+    )
+    Column(Modifier.pageScroll().padding(bottom = 24.dp)) {
+        Section("Theme") {
+            options.forEach { (value, label, icon) ->
+                SettingsRow(icon, label, null, { onThemeChange(value) }) {
+                    if (themeMode == value) {
+                        Icon(Icons.Outlined.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+        Section("Dark mode") {
+            SettingsRow(
+                Icons.Outlined.Contrast,
+                "OLED background",
+                "Use a pure black background in dark theme.",
+                { onOledChange(!oled) },
+            ) {
+                Switch(
+                    oled,
+                    onOledChange,
+                    Modifier.semantics { contentDescription = "OLED background" },
+                    thumbContent = {
+                        Icon(if (oled) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp))
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsContent(
     prefs: android.content.SharedPreferences,
-    state: HostState,
     keep: Boolean,
     keepChanged: (Boolean) -> Unit,
     autoHost: Boolean,
@@ -830,6 +1138,13 @@ private fun SettingsContent(
     profile: String,
     visualization: String,
     setVisualization: (String) -> Unit,
+    themeMode: String,
+    oled: Boolean,
+    appVersion: String,
+    autoUpdate: Boolean,
+    autoUpdateChanged: (Boolean) -> Unit,
+    updateStatus: String,
+    checkForUpdates: () -> Unit,
     showQuality: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -862,13 +1177,14 @@ private fun SettingsContent(
                     Modifier.semantics { contentDescription = "Mono capture" },
                     thumbContent = { Icon(if (mono) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
-            val format = state.format
-            val raw = audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-            SettingsRow(Icons.Outlined.Info, "Technical details",
-                if (format == null) "Connect to see the active PCM format. Raw source: ${if (raw) "available" else "unavailable"}."
-                else "${format.optString("source")} · ${formatSummary(format)}\nDevice: ${format.optString("device_rate", "unknown")} Hz · ${format.optString("device_encoding", "unknown")} · ${format.optString("device_channels", "unknown")} ch\nRoute: ${format.optString("route")}\nEffects: ${format.optString("effects").ifBlank { "none reported" }}\nRaw source: ${if (raw) "available" else "unavailable"}\nLink round trip: ${state.rttMs?.let { "$it ms" } ?: "measuring"}") {}
+            SettingsRow(Icons.Outlined.Info, "Technical details", null, { open("Technical details") }) {
+                Icon(Icons.Outlined.ChevronRight, null)
+            }
         }
         Section("Display") {
+            SettingsRow(Icons.Outlined.Palette, "App theme", themeSummary(themeMode, oled), { open("App theme") }) {
+                Icon(Icons.Outlined.ChevronRight, null)
+            }
             SettingsRow(Icons.Outlined.GraphicEq, "Visualization", visualization, { visualMenu = true }) {
                 Icon(Icons.Outlined.ChevronRight, null)
             }
@@ -887,6 +1203,11 @@ private fun SettingsContent(
                     thumbContent = { Icon(if (autoHost) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
         }
+        Section("Paired devices") {
+            SettingsRow(Icons.Outlined.LinkOff, "Forget paired computers", null, { forget = true }) {
+                Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error)
+            }
+        }
         fun openLink(address: String) {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(address)))
@@ -896,6 +1217,10 @@ private fun SettingsContent(
         }
         Section("Credits") {
             SettingsRow(Icons.Outlined.PersonOutline, "theonlyasdk", "Creator · GitHub", { openLink("https://github.com/theonlyasdk") }) {
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
+            }
+            SettingsRow(Icons.Outlined.Language, "Website", "theonlyasdk.github.io",
+                { openLink("https://theonlyasdk.github.io/") }) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
             }
             SettingsRow(Icons.Outlined.Code, "Source code", "theonlyasdk/VoxTether", { openLink("https://github.com/theonlyasdk/VoxTether") }) {
@@ -912,14 +1237,16 @@ private fun SettingsContent(
             SettingsRow(Icons.Outlined.Forum, "Feedback", null, { openLink("https://github.com/theonlyasdk/VoxTether/issues") }) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
             }
-            SettingsRow(Icons.Outlined.Language, "Website", "theonlyasdk.github.io",
-                { openLink("https://theonlyasdk.github.io/") }) {
-                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null)
+            SettingsRow(Icons.Outlined.SystemUpdate, "Check for updates",
+                updateStatus.ifBlank { "Check GitHub releases" }, checkForUpdates) {
+                Icon(Icons.Outlined.ChevronRight, null)
             }
-            SettingsRow(Icons.Outlined.LinkOff, "Forget paired computers", null, { forget = true }) {
-                Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error)
+            SettingsRow(Icons.Outlined.Update, "Auto-check for updates", "Check for new releases on launch.") {
+                Switch(autoUpdate, autoUpdateChanged,
+                    Modifier.semantics { contentDescription = "Auto-check for updates" },
+                    thumbContent = { Icon(if (autoUpdate) Icons.Outlined.Check else Icons.Outlined.Close, null, Modifier.size(14.dp)) })
             }
-            SettingsRow(Icons.Outlined.Info, "Version", "0.3.0") {}
+            SettingsRow(Icons.Outlined.Info, "Version", appVersion) {}
         }
     }
     if (forget) AlertDialog({ forget = false }, title = { Text("Forget paired computers?") },
@@ -935,6 +1262,89 @@ private fun SettingsContent(
                 ActionButton("Cancel", Icons.Outlined.Close, { forget = false }, Modifier.fillMaxWidth())
             }
         })
+}
+
+@Composable
+private fun TechnicalDetailsContent(state: HostState, inputId: Int, appVersion: String) {
+    val audio = LocalContext.current.getSystemService(AudioManager::class.java)
+    var device by remember(audio, inputId) { mutableStateOf(audio.inputDevice(inputId)) }
+    DisposableEffect(audio, inputId) {
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                device = audio.inputDevice(inputId)
+            }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+                device = audio.inputDevice(inputId)
+            }
+        }
+        audio.registerAudioDeviceCallback(callback, null)
+        onDispose { audio.unregisterAudioDeviceCallback(callback) }
+    }
+
+    val format = state.format
+    val raw = audio.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+    Column(Modifier.pageScroll().padding(bottom = 24.dp)) {
+        Section("App") {
+            SettingsRow(Icons.Outlined.Info, "Phone version", "v$appVersion") {}
+            if (state.stage == "Connected" || state.stage == "Streaming") {
+                SettingsRow(Icons.Outlined.Computer, "Desktop version",
+                    if (state.peerVersion.isNotBlank()) "v${state.peerVersion}" else "Older version") {}
+            }
+        }
+        Section("Active stream") {
+            if (format == null) {
+                SettingsRow(Icons.Outlined.GraphicEq, "Active PCM format", "Connect to see the active PCM format.") {}
+            } else {
+                SettingsRow(Icons.Outlined.GraphicEq, "Stream format",
+                    "${format.optString("source")} · ${formatSummary(format)}") {}
+                SettingsRow(Icons.Outlined.Tune, "Device format",
+                    "${format.optString("device_rate", "unknown")} Hz · ${format.optString("device_encoding", "unknown")} · ${format.optString("device_channels", "unknown")} ch") {}
+                SettingsRow(Icons.Outlined.MicNone, "Audio route",
+                    format.optString("route").ifBlank { "Unknown" }) {}
+                SettingsRow(Icons.Outlined.AutoAwesome, "Effects",
+                    format.optString("effects").ifBlank { "None reported" }) {}
+                SettingsRow(Icons.Outlined.Speed, "Connection latency",
+                    state.rttMs?.let { "$it ms" } ?: "Measuring") {}
+            }
+        }
+        Section("Audio hardware") {
+            SettingsRow(Icons.Outlined.Sensors, "Raw audio source",
+                if (raw) "Available" else "Unavailable") {}
+            val input = device
+            if (input == null) {
+                SettingsRow(Icons.Outlined.MicOff, "Microphone", "Unavailable") {}
+            } else {
+                val rates = input.sampleRates.distinct().sorted().joinToString(", ") {
+                    java.text.DecimalFormat("0.###").format(it / 1000.0)
+                }
+                val encodings = input.encodings.asList().mapNotNull {
+                    when (it) {
+                        AudioFormat.ENCODING_PCM_8BIT -> "8-bit"
+                        AudioFormat.ENCODING_PCM_16BIT -> "16-bit"
+                        AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24-bit"
+                        AudioFormat.ENCODING_PCM_32BIT -> "32-bit"
+                        AudioFormat.ENCODING_PCM_FLOAT -> "32-bit float"
+                        else -> null
+                    }
+                }.distinct().joinToString(", ")
+                val channels = input.channelCounts.distinct().sorted().joinToString(", ") {
+                    when (it) {
+                        1 -> "Mono"
+                        2 -> "Stereo"
+                        else -> "$it ch"
+                    }
+                }
+                val name = if (input.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "Built-in microphone" else "Microphone"
+                SettingsRow(Icons.Outlined.MicNone, name, input.productName.toString()) {}
+                SettingsRow(Icons.Outlined.GraphicEq, "Sample rates",
+                    if (rates.isEmpty()) "Unspecified" else "$rates kHz") {}
+                SettingsRow(Icons.Outlined.Tune, "PCM depth",
+                    encodings.ifBlank { "Unspecified" }) {}
+                SettingsRow(Icons.Outlined.SurroundSound, "Channels",
+                    channels.ifBlank { "Unspecified" }) {}
+            }
+        }
+    }
 }
 
 @Composable

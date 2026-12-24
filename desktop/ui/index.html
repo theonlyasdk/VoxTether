@@ -460,6 +460,7 @@
           <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg><span>Visualization</span></span><select id="visualization"><option>Bars</option><option>Dots</option><option>Ribbon</option></select></label>
           <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#power-icon"/></svg><span>Start VoxTether at login</span></span><input id="autostart" type="checkbox"></label>
           <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#minimize-icon"/></svg><span>Close to tray</span></span><input id="close-to-tray" type="checkbox"></label>
+          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>Auto-check for updates</span></span><input id="auto-update" type="checkbox"></label>
         </div>
       </section>
       <section class="card stack"><h2><svg class="icon" aria-hidden="true"><use href="#phone-icon"/></svg> Paired phones</h2><div id="paired-list"></div></section>
@@ -467,6 +468,7 @@
         <h2><svg class="icon" aria-hidden="true"><use href="#heart-icon"/></svg> Credits</h2>
         <div class="actions">
           <button id="creator"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span>theonlyasdk on GitHub</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
+          <button id="website"><svg class="icon" aria-hidden="true"><use href="#globe-icon"/></svg><span>Website</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
           <button id="source"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg><span>VoxTether source</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
         </div>
       </section>
@@ -476,7 +478,8 @@
           <button data-policy="Privacy Policy"><svg class="icon" aria-hidden="true"><use href="#shield-check-icon"/></svg><span>Privacy Policy</span></button>
           <button data-policy="Terms of Service"><svg class="icon" aria-hidden="true"><use href="#file-text-icon"/></svg><span>Terms of Service</span></button>
           <button id="feedback"><svg class="icon" aria-hidden="true"><use href="#message-square-icon"/></svg><span>Feedback</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
-          <button id="website"><svg class="icon" aria-hidden="true"><use href="#globe-icon"/></svg><span>Website</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
+          <button id="check-updates"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>Check for updates</span><span id="update-badge" class="setting-meta"></span></button>
+          <div class="setting-row static-row"><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#info-icon"/></svg><span>Version</span></span><span id="app-version" class="setting-meta"></span></div>
         </div>
       </section>
     </section>
@@ -496,6 +499,30 @@
       <div class="actions">
         <button value="cancel"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg>Cancel</button>
         <button id="dialog-ok" value="ok" class="primary"><svg class="icon" aria-hidden="true"><use href="#check-icon"/></svg><span>Confirm</span></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="version-dialog" aria-labelledby="version-dialog-title">
+    <form method="dialog" class="form">
+      <h2 id="version-dialog-title">Version mismatch</h2>
+      <p id="version-dialog-copy" class="muted"></p>
+      <label class="dialog-check"><input id="version-dont-show" type="checkbox"><span>Don’t show again</span></label>
+      <div class="actions">
+        <button id="version-dialog-ok" value="ok" class="primary"><svg class="icon" aria-hidden="true"><use href="#check-icon"/></svg><span>Continue</span></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="update-dialog" aria-labelledby="update-dialog-title">
+    <form method="dialog" class="form">
+      <h2 id="update-dialog-title">Update available</h2>
+      <p id="update-dialog-copy" class="muted"></p>
+      <p id="update-notes" class="update-notes" hidden></p>
+      <progress id="update-progress" class="meter" max="1" value="0" hidden></progress>
+      <p id="update-progress-text" class="detail" hidden></p>
+      <p id="update-error" class="error"></p>
+      <div class="actions">
+        <button id="update-later" value="cancel"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg>Later</button>
+        <button id="update-install" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg><span>Download &amp; install</span></button>
       </div>
     </form>
   </dialog>
