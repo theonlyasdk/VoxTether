@@ -70,6 +70,9 @@ pub enum Visualization {
     Bars,
     Dots,
     Ribbon,
+    Equalizer,
+    Horizon,
+    Pulse,
 }
 
 #[derive(Clone, Serialize)]

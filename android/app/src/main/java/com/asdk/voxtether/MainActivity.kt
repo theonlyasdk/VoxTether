@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
@@ -279,6 +280,7 @@ class MainActivity : ComponentActivity() {
             var updateError by remember { mutableStateOf("") }
             var needsInstallPermission by remember { mutableStateOf(false) }
             var installPermissionPrompted by remember { mutableStateOf(false) }
+            var showVisualPicker by remember { mutableStateOf(false) }
             val uiScope = rememberCoroutineScope()
             val armed = state.stage in listOf("Searching", "Connected", "Streaming")
             LaunchedEffect(state.stage, state.address) {
@@ -294,17 +296,24 @@ class MainActivity : ComponentActivity() {
                 if (autoUpdate && !autoUpdateAttempted) {
                     autoUpdateAttempted = true
                     val now = System.currentTimeMillis()
-                    val last = prefs.getLong("last_update_check", 0L)
-                    if (now - last >= 6 * 3600_000L) {
-                        val found = runCatching { checkLatestRelease(appVersion) }.getOrNull()
-                        prefs.edit().putLong("last_update_check", now).apply()
-                        if (found != null) {
-                            availableUpdate = found
-                            pendingInstallApk = null
-                            needsInstallPermission = false
-                            installPermissionPrompted = false
-                            updateStatus = "Update available: v${found.version}"
-                            showUpdateDialog = true
+                    val lastVersion = prefs.getString("last_update_check_version", "") ?: ""
+                    val versionUpdated = lastVersion.isNotEmpty() && lastVersion != appVersion
+                    val last = if (versionUpdated) 0L else prefs.getLong("last_update_check", 0L)
+                    if (now - last >= 24 * 3600_000L) {
+                        val result = runCatching { checkLatestRelease(appVersion) }
+                        result.onSuccess { found ->
+                            prefs.edit()
+                                .putLong("last_update_check", now)
+                                .putString("last_update_check_version", appVersion)
+                                .apply()
+                            if (found != null) {
+                                availableUpdate = found
+                                pendingInstallApk = null
+                                needsInstallPermission = false
+                                installPermissionPrompted = false
+                                updateStatus = "Update available: v${found.version}"
+                                showUpdateDialog = true
+                            }
                         }
                     }
                 }
@@ -324,8 +333,11 @@ class MainActivity : ComponentActivity() {
                 uiScope.launch {
                     val result = runCatching { checkLatestRelease(appVersion) }
                     checkingUpdate = false
-                    prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
                     result.onSuccess { found ->
+                        prefs.edit()
+                            .putLong("last_update_check", System.currentTimeMillis())
+                            .putString("last_update_check_version", appVersion)
+                            .apply()
                         if (found != null) {
                             availableUpdate = found
                             updateStatus = "Update available: v${found.version}"
@@ -366,7 +378,7 @@ class MainActivity : ComponentActivity() {
             val palette = tokens.getJSONObject(if (dark) "dark" else "light")
             fun color(name: String) = Color(android.graphics.Color.parseColor(palette.getString(name)))
             val backgroundColor = if (dark && oledBackground) Color.Black else color("background")
-            val surfaceColor = if (dark && oledBackground) Color(0xFF0E1311) else color("surface")
+            val surfaceColor = if (dark && oledBackground) Color(0xFF1A221F) else color("surface")
             val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
                 primary = color("accent"), onPrimary = color("onInk"),
                 primaryContainer = color("accentContainer"), onPrimaryContainer = color("ink"),
@@ -619,7 +631,7 @@ class MainActivity : ComponentActivity() {
                                                                     overflow = TextOverflow.Ellipsis)
                                                             }
                                                             Spacer(Modifier.height(8.dp))
-                                                            LiveWaveform(visualization)
+                                                            LiveWaveform(visualization) { showVisualPicker = true }
                                                             Spacer(Modifier.height(8.dp))
                                                             Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
                                                                 Text(formatSummary(activeFormat), style = metricStyle, maxLines = 1,
@@ -770,6 +782,13 @@ class MainActivity : ComponentActivity() {
                         profileMenu = false
                     }
                 }
+                if (showVisualPicker && state.pairing.isEmpty()) {
+                    VisualizationSheet(visualization, { showVisualPicker = false }) {
+                        visualization = it
+                        prefs.edit().putString("visualization", it).putBoolean("stylePending", true).apply()
+                        showVisualPicker = false
+                    }
+                }
                 if (state.pairing.isNotEmpty()) {
                     AlertDialog({ command(HostService.DECLINE) },
                         title = { Text("Pair with this computer?") }, text = { Text(state.pairing) },
@@ -896,11 +915,31 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     else -> {
-                                        Text(
-                                            "VoxTether v${update.version} is available (current v$appVersion).",
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                "v$appVersion",
+                                                style = typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                                color = scheme.onSurfaceVariant,
+                                            )
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ArrowForward,
+                                                contentDescription = "to",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = scheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                "v${update.version}",
+                                                style = typography.titleMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                                color = scheme.primary,
+                                            )
+                                        }
                                         if (update.sizeBytes > 0L) {
                                             Text(
                                                 "Download size: ${formatBytes(update.sizeBytes)}",
@@ -948,22 +987,19 @@ class MainActivity : ComponentActivity() {
                                                 progress.totalBytes > 0L -> "${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}"
                                                 else -> formatBytes(progress.downloadedBytes)
                                             }
-                                            val speedAndPct = buildList {
-                                                if (progress != null && progress.bytesPerSecond > 0L) {
-                                                    add("${formatBytes(progress.bytesPerSecond)}/s")
-                                                }
-                                                if (fraction != null) {
-                                                    add("${(fraction * 100).toInt()}%")
-                                                }
-                                            }.joinToString(" · ")
+                                            val speedText = if (progress != null && progress.bytesPerSecond > 0L) {
+                                                "${formatBytes(progress.bytesPerSecond)}/s"
+                                            } else {
+                                                ""
+                                            }
                                             Row(
                                                 Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(sizeText, style = metricStyle, color = scheme.onSurfaceVariant)
-                                                if (speedAndPct.isNotEmpty()) {
-                                                    Text(speedAndPct, style = metricStyle, color = scheme.onSurfaceVariant)
+                                                if (speedText.isNotEmpty()) {
+                                                    Text(speedText, style = metricStyle, color = scheme.onSurfaceVariant)
                                                 }
                                             }
                                         }
@@ -1364,7 +1400,7 @@ private fun MuteButton(
                 label = "muteLabel",
             ) { isMuted ->
                 Text(
-                    if (isMuted) "Muted · Tap to unmute" else "Tap to mute",
+                    if (isMuted) "Tap to unmute" else "Tap to mute",
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     softWrap = false,
@@ -1530,11 +1566,13 @@ private fun VisualizationSheet(
     dismiss: () -> Unit,
     choose: (String) -> Unit,
 ) {
-    val sampleWaveform = rememberSampleWaveform()
     val styles = listOf(
         "Bars" to Icons.Outlined.GraphicEq,
         "Dots" to Icons.Outlined.Grain,
         "Ribbon" to Icons.Outlined.Waves,
+        "Equalizer" to Icons.Outlined.Equalizer,
+        "Horizon" to Icons.Outlined.Timeline,
+        "Pulse" to Icons.Outlined.RadioButtonChecked,
     )
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -1583,7 +1621,7 @@ private fun VisualizationSheet(
                                 Icon(Icons.Outlined.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        WaveformCanvas(sampleWaveform, style, Modifier.fillMaxWidth().height(52.dp))
+                        SampleWaveformCanvas(style, Modifier.fillMaxWidth().height(52.dp))
                     }
                 }
             }

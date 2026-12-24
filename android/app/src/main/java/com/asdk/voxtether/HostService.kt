@@ -444,7 +444,7 @@ class HostService : Service() {
                     // Desktop echoes the selected style. A pending local edit wins
                     // until acknowledged, including edits made while disconnected.
                     val style = message.optString("visualization")
-                    if (style == "Bars" || style == "Dots" || style == "Ribbon") {
+                    if (style in setOf("Bars", "Dots", "Ribbon", "Equalizer", "Horizon", "Pulse")) {
                         val local = prefs.getString("visualization", "Bars")
                         val pending = prefs.getBoolean("stylePending", false)
                         if (pending && local != style) {

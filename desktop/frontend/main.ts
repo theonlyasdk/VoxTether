@@ -1122,6 +1122,81 @@ function drawLive(peaks: number[], style: string) {
     ctx.fill();
     return;
   }
+  if (style === "Horizon") {
+    const base = height * 0.90;
+    const maxRise = height * 0.80;
+    const scale = mid * 0.88 || 1;
+    ctx.beginPath();
+    let prevY = base - (heights[0] / scale) * maxRise;
+    ctx.moveTo(step * 0.5, prevY);
+    for (let i = 1; i < heights.length; i++) {
+      const prevX = step * (i - 0.5), curX = step * (i + 0.5), ctrlX = (prevX + curX) * 0.5;
+      const curY = base - Math.min(1, heights[i] / scale) * maxRise;
+      ctx.bezierCurveTo(ctrlX, prevY, ctrlX, curY, curX, curY);
+      prevY = curY;
+    }
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.stroke();
+    ctx.lineTo(step * (heights.length - 0.5), base);
+    ctx.lineTo(step * 0.5, base);
+    ctx.closePath();
+    ctx.globalAlpha = .22;
+    ctx.fill();
+    return;
+  }
+  if (style === "Pulse") {
+    const tail = peaks.slice(-12);
+    const energy = tail.reduce((acc, p) => acc + Math.min(1, (60 + 20 * Math.log10(Math.max(.001, p))) / 60), 0) / tail.length;
+    const cx = width / 2, cy = mid;
+    const maxR = Math.min(width, height) * 0.44;
+    const coreR = Math.max(4 * devicePixelRatio, maxR * (0.14 + 0.24 * energy));
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.globalAlpha = 0.16 + 0.16 * energy;
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR * (0.34 + 0.66 * energy), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.22 + 0.28 * energy;
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR * (0.22 + 0.48 * energy), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.72 + 0.28 * energy;
+    ctx.beginPath();
+    ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+    ctx.fill();
+    const spokeBase = coreR + 3 * devicePixelRatio;
+    const spokeRoom = Math.max(2 * devicePixelRatio, maxR - spokeBase);
+    ctx.lineWidth = Math.max(1.5 * devicePixelRatio, step * 0.18);
+    peaks.forEach((p, i) => {
+      const level = Math.min(1, (60 + 20 * Math.log10(Math.max(.001, p))) / 60);
+      const angle = (i / peaks.length) * Math.PI * 2 - Math.PI / 2;
+      const rEnd = spokeBase + spokeRoom * (0.15 + 0.85 * level);
+      ctx.globalAlpha = 0.35 + 0.65 * level;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * spokeBase, cy + Math.sin(angle) * spokeBase);
+      ctx.lineTo(cx + Math.cos(angle) * rEnd, cy + Math.sin(angle) * rEnd);
+      ctx.stroke();
+    });
+    return;
+  }
+  if (style === "Equalizer") {
+    const segH = Math.max(3 * devicePixelRatio, step * 0.62);
+    const segGap = Math.max(1.5 * devicePixelRatio, step * 0.28);
+    const pitch = segH + segGap;
+    const barW = step * 0.66;
+    heights.forEach((h, i) => {
+      const x = step * (i + 0.5) - barW / 2;
+      const opacity = .48 + .52 * i / (heights.length - 1);
+      const segs = Math.floor(h / pitch);
+      ctx.globalAlpha = opacity * 0.65;
+      ctx.fillRect(x, mid - segH / 2, barW, segH);
+      ctx.globalAlpha = opacity;
+      for (let s = 1; s <= segs; s++) {
+        ctx.fillRect(x, mid - s * pitch - segH / 2, barW, segH);
+        ctx.fillRect(x, mid + s * pitch - segH / 2, barW, segH);
+      }
+    });
+    return;
+  }
   heights.forEach((h, i) => {
     const x = step * (i + .5);
     const opacity = .48 + .52 * i / (heights.length - 1);
