@@ -20,7 +20,7 @@ sequenceDiagram
     Phone-->>Desktop: User approves & issues revocable credential
 
     Note over Phone,Desktop: Streaming
-    Phone->>Desktop: Uncompressed PCM audio over TLS 1.3 (TCP 41873 / USB bulk on macOS)
+    Phone->>Desktop: Uncompressed PCM audio over TLS 1.3 (TCP 41873)
 ```
 
 ## Protocol details
@@ -55,8 +55,6 @@ For RTX acceleration on Windows, turn off VoxTether filtering and use [NVIDIA Br
 | Platform | Folder |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\ASDK\VoxTether` |
-| macOS | `~/Library/Application Support/ASDK/VoxTether` |
-| Linux | `$XDG_DATA_HOME/ASDK/VoxTether`, defaulting to `~/.local/share/ASDK/VoxTether` |
 
 - Recordings are saved inside the `Recordings` subfolder, and exports go to whichever location you choose.
 - Enabling start at login registers VoxTether with your platform’s login items.

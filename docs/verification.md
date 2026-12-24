@@ -57,4 +57,3 @@ Meter readings measure arrival jitter, application-level link round trip, and pl
 
 - Select and record the virtual microphone in a normal Windows recording or call app. Windows denied direct microphone capture in this session and the desktop automation helper was unavailable.
 - Verify desktop Wi-Fi discovery and Wi-Fi drop recovery on a LAN where the phone and computer can reach one another. Exercise shortcut presses and releases with a game focused, and verify waveform playback in the desktop UI. The lossless trim and recovery logic were exercised in Rust tests.
-- Build and test macOS and Linux bundles on their target platforms. Validate BlackHole, PipeWire, Wayland, and Android Open Accessory on real hardware, including cable unplug and replug, endpoint selection, and OS prompts.

@@ -1,6 +1,6 @@
 # VoxTether
 
-VoxTether streams audio from the microphone of an Android device over a local network or USB to a desktop through a virtual microphone driver (such as VB-CABLE on Windows, BlackHole on macOS, or PipeWire on Linux). It supports noise cancelling, adding chain effects to the audio, and recording to WAV or FLAC.
+VoxTether streams audio from the microphone of an Android device over a local network or USB to a Windows PC through the VB-CABLE virtual microphone driver. It supports noise cancelling, adding chain effects to the audio, and recording to WAV or FLAC.
 
 ## How to connect?
 
@@ -17,8 +17,6 @@ You will need to approve the first connection on the phone. After that, your pho
 | Platform | What VoxTether uses | What to select in other apps |
 | --- | --- | --- |
 | Windows | WASAPI playback to signed VB-CABLE. **Set up virtual microphone** opens the official installer instructions. VB-CABLE is a separate download. | **CABLE Output (VB-Audio Virtual Cable)** |
-| macOS | Core Audio playback to BlackHole. Follow the official BlackHole 2ch installer instructions from VoxTether. Tethering depends on CDC-NCM or Android Open Accessory support. | **BlackHole 2ch** |
-| Linux | A PipeWire/PulseAudio-compatible loopback sink and remapped source created for the active stream. | **VoxTether_Microphone** |
 
 ## How it works
 
@@ -45,7 +43,7 @@ To build a debug APK from the command line inside `android/`, run `./gradlew :ap
 
 ### Desktop
 
-Install Rust, Node.js 24 or later, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). On macOS you also need `libusb` for packaging, and on Linux you need PipeWire with PulseAudio compatibility, `pactl`, and `pacat`.
+Install Rust, Node.js 24 or later, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 cd desktop
@@ -58,27 +56,22 @@ Run `cargo test --locked` to run the test suite. With the Tauri CLI installed, u
 ## FAQ
 
 1. **What are the default global shortcuts?**
-   Global shortcuts default to **F8** for mute, **F9** for push-to-talk, and **F10** for a recording marker, and you can change them in Settings. macOS requires Input Monitoring for shortcuts, and Wayland requires a compositor with the Global Shortcuts portal (which may show its own binding prompt). Secure desktops, protected applications, and some games may intercept shortcuts.
+   Global shortcuts default to **F8** for mute, **F9** for push-to-talk, and **F10** for a recording marker, and you can change them in Settings. Secure desktops, protected applications, and some games may intercept shortcuts.
 
 2. **Why did my QR code stop working?**
-   QR codes refresh every two minutes. If it expired or your network blocks device discovery, use manual pairing instead. On compatible Macs, you can also select **Set up USB accessory**.
+   QR codes refresh every two minutes. If it expired or your network blocks device discovery, use manual pairing instead.
 
 3. **How do I keep VoxTether running in the background?**
    Turn on **Settings → Desktop → Close to tray** to keep VoxTether running when you close the window. Turn it off if you want closing the window to quit the app.
 
-4. **Where should I get the virtual microphone drivers?**
-   Use the official upstream installers on Windows and macOS. See the links below for driver information.
-
-5. **What do I need to include when distributing the macOS build?**
-   Include the `libusb` notices and corresponding source for the bundled version, then sign and notarize the app.
+4. **Where should I get the virtual microphone driver?**
+   Use the official upstream VB-CABLE installer linked below.
 
 ## Links and documentation
 
 - [Technical documentation](docs/technical.md) — connection flow, protocol details, noise cancellation, and app data paths
 - [Verification results](docs/verification.md) — tested hardware, measurements, and outstanding release checks
 - [VB-Audio VB-CABLE](https://vb-audio.com/Cable/) — Windows virtual microphone driver
-- [BlackHole](https://github.com/ExistentialAudio/BlackHole) — macOS virtual audio driver
-- [PipeWire loopback module](https://docs.pipewire.org/devel/page_module_loopback.html) — Linux virtual audio setup
 
 ## Credits
 
@@ -101,4 +94,3 @@ This app has been made in assistance with AI (or what you guys call **"vibecodin
 | Spectral noise suppressor | Also available under [MIT](desktop/LICENSE-NOISE) |
 | Lucide icons | [ISC and Feather MIT notices](desktop/ui/LICENSE-lucide.txt) |
 | Instrument Sans and Instrument Serif | [SIL Open Font License](shared/OFL.txt) |
-| [libusb](https://github.com/libusb/libusb) on macOS | LGPL-2.1-or-later, loaded as a separate shared library |
