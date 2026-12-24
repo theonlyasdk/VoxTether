@@ -1,6 +1,6 @@
 [package]
 name = "voxtether"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -31,6 +31,7 @@ qrcode = { version = "0.14", default-features = false }
 ring = "0.17"
 deep-filter-rt = "0.2.0"
 ndarray = "0.17"
+realfft = "3.5"
 nnnoiseless = { version = "0.5.2", default-features = false }
 tauri-plugin-single-instance = "2.5.5"
 

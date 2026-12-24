@@ -91,7 +91,7 @@ fn poll(app: &App) -> Result<()> {
     loop {
         let prefs = app.0.prefs.lock().unwrap();
         let keys = prefs.hotkeys.clone();
-        let enabled = prefs.audio.mode == Mode::PushToTalk;
+        let enabled = matches!(prefs.audio.mode, Mode::PushToTalk | Mode::PushToMute);
         drop(prefs);
         if keys != previous {
             old = [false; 3];

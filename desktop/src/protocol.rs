@@ -236,23 +236,26 @@ pub async fn connect_within(
     .context("The secure handshake timed out")??)
 }
 
-pub enum Frame {
+pub enum Frame<'a> {
     Control(Value),
     Audio {
         first: u64,
         phone_time_ns: u64,
-        pcm: Vec<u8>,
+        pcm: &'a [u8],
     },
 }
 
-pub async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Frame> {
+pub async fn read_frame<'a>(
+    input: &mut (impl AsyncRead + Unpin),
+    buffer: &'a mut Vec<u8>,
+) -> Result<Frame<'a>> {
     let kind = input.read_u8().await?;
     let length = input.read_u32().await? as usize;
     match kind {
         1 if (1..=4096).contains(&length) => {
-            let mut data = vec![0; length];
-            input.read_exact(&mut data).await?;
-            let message: Value = serde_json::from_slice(&data)?;
+            buffer.resize(length, 0);
+            input.read_exact(buffer).await?;
+            let message: Value = serde_json::from_slice(buffer)?;
             if let Some(error) = message.get("error").and_then(Value::as_str) {
                 bail!("{error}");
             }
@@ -261,12 +264,12 @@ pub async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Frame> {
         2 if (17..=131072).contains(&length) => {
             let first = input.read_u64().await?;
             let phone_time_ns = input.read_u64().await?;
-            let mut pcm = vec![0; length - 16];
-            input.read_exact(&mut pcm).await?;
+            buffer.resize(length - 16, 0);
+            input.read_exact(buffer).await?;
             Ok(Frame::Audio {
                 first,
                 phone_time_ns,
-                pcm,
+                pcm: buffer,
             })
         }
         _ => bail!("Unexpected frame type or length"),
@@ -295,9 +298,10 @@ pub async fn authenticate(
         json!({"version":1,"id":id,"name":name,"proof":proof,"pair":pair}),
     )
     .await?;
+    let mut buffer = Vec::new();
     let response = timeout(
         Duration::from_secs(if pair { 35 } else { 5 }),
-        read_frame(stream),
+        read_frame(stream, &mut buffer),
     )
     .await
     .context("The phone did not confirm the connection")??;
@@ -348,6 +352,29 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     #[tokio::test]
+    async fn frame_buffer_reuses_storage_across_payload_sizes() -> Result<()> {
+        let mut wire = Vec::new();
+        for payload in [b"abcdef".as_slice(), b"xy"] {
+            wire.write_u8(2).await?;
+            wire.write_u32(16 + payload.len() as u32).await?;
+            wire.write_u64(0).await?;
+            wire.write_u64(200).await?;
+            wire.write_all(payload).await?;
+        }
+        let mut input = wire.as_slice();
+        let mut buffer = Vec::with_capacity(6);
+        let storage = buffer.as_ptr();
+        for expected in [b"abcdef".as_slice(), b"xy"] {
+            let Frame::Audio { pcm, .. } = read_frame(&mut input, &mut buffer).await? else {
+                panic!("expected audio")
+            };
+            assert_eq!(pcm.as_ptr(), storage);
+            assert_eq!(pcm, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn tls_pin_and_pcm_are_bit_exact() -> Result<()> {
         let certificate = rcgen::generate_simple_self_signed(vec!["voxtether.local".into()])?;
         let pin = Sha256::digest(certificate.cert.der().as_ref()).into();
@@ -378,7 +405,8 @@ mod tests {
         });
         assert!(connect(address, None, [0; 32]).await.is_err());
         let mut tls = connect(address, None, pin).await?;
-        let Frame::Audio { pcm, .. } = read_frame(&mut tls).await? else {
+        let mut buffer = Vec::new();
+        let Frame::Audio { pcm, .. } = read_frame(&mut tls, &mut buffer).await? else {
             panic!("expected audio")
         };
         assert_eq!(expected, pcm);

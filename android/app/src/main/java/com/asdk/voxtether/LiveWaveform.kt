@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
@@ -44,9 +45,20 @@ internal fun LiveWaveform(style: String) {
     if (!reduceMotion) {
         WaveformCanvas(history.value, style, Modifier.fillMaxWidth().height(112.dp))
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Mic peak", color = colors.onSurfaceVariant)
-        Text("$peak dBFS", color = if (peak == "0") colors.error else colors.primary)
+    val peakStyle = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+    Row(
+        Modifier.fillMaxWidth().height(24.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Mic peak", color = colors.onSurfaceVariant, style = peakStyle, maxLines = 1, softWrap = false)
+        Text(
+            "$peak dBFS",
+            color = if (peak == "0") colors.error else colors.primary,
+            style = peakStyle,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

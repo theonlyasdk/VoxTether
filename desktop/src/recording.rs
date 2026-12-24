@@ -69,9 +69,10 @@ impl Take {
 
 struct Part {
     take: Take,
-    pcm: File,
+    pcm: BufWriter<File>,
     path: PathBuf,
     checkpoint: Instant,
+    syncing: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Part {
@@ -102,16 +103,25 @@ impl Part {
             .open(&path)?;
         let mut part = Self {
             take,
-            pcm,
+            pcm: BufWriter::new(pcm),
             path,
             checkpoint: Instant::now(),
+            syncing: None,
         };
         part.commit(root)?;
         Ok(part)
     }
 
+    fn wait_checkpoint(&mut self) {
+        if let Some(handle) = self.syncing.take() {
+            let _ = handle.join();
+        }
+    }
+
     fn commit(&mut self, root: &Path) -> Result<()> {
-        self.pcm.sync_data()?;
+        self.wait_checkpoint();
+        self.pcm.flush()?;
+        self.pcm.get_ref().sync_data()?;
         save_json(&root.join(format!("{}.journal", self.take.id)), &self.take)?;
         self.checkpoint = Instant::now();
         Ok(())
@@ -124,8 +134,20 @@ impl Part {
         );
         self.pcm.write_all(bytes)?;
         self.take.frames += (bytes.len() / self.take.format.frame_bytes()) as u64;
-        if self.checkpoint.elapsed() >= Duration::from_secs(1) {
-            self.commit(root)?;
+        if self.checkpoint.elapsed() >= Duration::from_secs(1) && self.syncing.is_none() {
+            // Keep fsync and journal writes off the audio task. Ordering is kept
+            // because every later commit waits for this checkpoint first.
+            self.pcm.flush()?;
+            if let Ok(file) = self.pcm.get_ref().try_clone() {
+                let take = self.take.clone();
+                let journal = root.join(format!("{}.journal", take.id));
+                self.checkpoint = Instant::now();
+                self.syncing = Some(std::thread::spawn(move || {
+                    if file.sync_data().is_ok() {
+                        let _ = save_json(&journal, &take);
+                    }
+                }));
+            }
         }
         Ok(())
     }

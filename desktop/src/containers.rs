@@ -104,19 +104,46 @@ pub fn write_wav(
 
 const BLOCK: usize = 4096;
 
-fn crc(data: &[u8], mut value: u16, poly: u16, top: u16, mask: u16) -> u16 {
-    for &byte in data {
-        value ^= if top == 0x80 {
-            byte as u16
-        } else {
-            (byte as u16) << 8
+fn crc_tables() -> &'static ([u16; 256], [u16; 256]) {
+    use std::sync::OnceLock;
+    static TABLES: OnceLock<([u16; 256], [u16; 256])> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let build = |poly: u16, top: u16, high: bool, mask: u16| {
+            let mut table = [0u16; 256];
+            for (index, entry) in table.iter_mut().enumerate() {
+                let mut value = if high {
+                    (index as u16) << 8
+                } else {
+                    index as u16
+                };
+                for _ in 0..8 {
+                    value = if value & top != 0 {
+                        (value << 1) ^ poly
+                    } else {
+                        value << 1
+                    };
+                }
+                *entry = value & mask;
+            }
+            table
         };
-        for _ in 0..8 {
-            value = if value & top != 0 {
-                (value << 1) ^ poly
-            } else {
-                value << 1
-            };
+        (
+            build(0x07, 0x80, false, 0xff),
+            build(0x8005, 0x8000, true, 0xffff),
+        )
+    })
+}
+
+fn crc(data: &[u8], mut value: u16, _poly: u16, top: u16, mask: u16) -> u16 {
+    let (low, high) = crc_tables();
+    if top == 0x80 {
+        value &= mask;
+        for &byte in data {
+            value = low[((value as u8) ^ byte) as usize];
+        }
+    } else {
+        for &byte in data {
+            value = (value << 8) ^ high[((value >> 8) as u8 ^ byte) as usize];
         }
     }
     value & mask

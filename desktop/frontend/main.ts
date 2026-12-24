@@ -1,8 +1,8 @@
 import policies from "./policies.js";
+import { createEffects } from "./effects.js";
+import type { AudioSettings } from "./fx-model.js";
 
 type Invoke = <T>(name: string, args?: object) => Promise<T>;
-type AudioSettings = { gain_db: number; auto_gain: boolean; compression: boolean; mode: string; gate: boolean; threshold_db: number; attack_ms: number;
-  hold_ms: number; release_ms: number; suppression: boolean; engine: string; strength: number; };
 type Format = { rate: number; channels: number; sample: string; source: string; raw: boolean; route: string; profile: string;
   device_rate: number | null; device_channels: number | null; device_encoding: string | null; effects: string; };
 type Device = { name: string; address: string; usb: boolean; service: string | null; paired: boolean; peer_id: string | null; };
@@ -24,7 +24,10 @@ const get = <T extends HTMLElement = HTMLElement>(id: string): T => {
   if (!node) throw new Error(`Missing ${id}`);
   return node as T;
 };
-const write = (id: string, text: string) => { get(id).textContent = text; };
+const write = (id: string, text: string) => {
+  const node = get(id);
+  if (node.textContent !== text) node.textContent = text;
+};
 const error = (problem: unknown) => { write("notice", String(problem)); };
 const run = async (action: () => Promise<unknown>) => { try { write("notice", ""); await action(); } catch (problem) { error(problem); } };
 const bind = (id: string, name: string, args?: () => object) => {
@@ -76,6 +79,7 @@ let lastHasPeers: boolean | null = null;
 let wasSaving = false;
 let showSavedTake = false;
 let markerTimer = 0;
+let holdingMute = false;
 const deviceButtonMap = new WeakMap<HTMLElement, { device: Device; kind: "ready" | "new" | "offline" }>();
 
 function fitMiddleEllipsis(el: HTMLElement, fullText: string) {
@@ -289,9 +293,7 @@ function render(state: Snapshot) {
   const status = state.status;
   const streaming = status.stage === "Streaming";
   updateWaveform(streaming);
-  if (streaming && activePage === "settings" && !adsrSampling && !document.hidden) void sampleAdsr();
-  else if (!streaming && adsrPeaks.length) { adsrPeaks = []; if (activePage === "settings") drawAdsr(); }
-  get<HTMLButtonElement>("auto-threshold").disabled = !streaming;
+  effects.update(state.audio, status, audioDefaults);
   const themeSelect = get<HTMLSelectElement>("theme");
   if (document.activeElement !== themeSelect && themeSelect.value !== state.theme) {
     themeSelect.value = state.theme;
@@ -319,14 +321,16 @@ function render(state: Snapshot) {
     Connecting: "Connecting…", Reconnecting: "Reconnecting…", Error: "Couldn’t connect" };
   write("status-title", titles[status.stage] ?? status.stage);
   const ptt = state.audio.mode === "push_to_talk";
+  const ptm = state.audio.mode === "push_to_mute";
   write(
     "status-label",
     streaming && status.muted
-      ? (ptt ? `Muted (Push-to-talk · Hold ${state.hotkeys.talk})` : "Muted")
+      ? (ptt ? `Muted (Push-to-talk · Hold ${state.hotkeys.talk})` : ptm && !status.manual_mute && !holdingMute ? `Muted (Hold ${state.hotkeys.talk})` : "Muted")
       : status.stage,
   );
   get("status-label").dataset.live = String(streaming && !status.muted);
-  get("status-label").hidden = status.stage === "Idle" || (streaming && !status.muted && !waveCanvas.hidden);
+  get("status-label").hidden = status.stage === "Idle";
+  get("status-label").dataset.concealed = String(streaming && !status.muted && !waveCanvas.hidden);
   const hasUsbWired = wired && state.devices.some((device) => device.usb && device.address !== "127.0.0.1:41874");
   write("status-description", status.name ? `${status.name} · ${status.usb ? "USB" : "Wi-Fi"}` :
     wired ? (hasUsbWired ? "Select your USB phone below, or start USB hosting on your phone." : "Start USB hosting on your phone.") :
@@ -341,11 +345,13 @@ function render(state: Snapshot) {
   get("quick-audio").hidden = !streaming;
   get<HTMLProgressElement>("input-meter").value = level(status.input);
   get<HTMLProgressElement>("output-meter").value = level(status.output);
-  const buttonMuted = ptt ? status.manual_mute : status.muted;
+  const buttonMuted = (ptt || ptm || holdingMute) ? status.manual_mute : status.muted;
   buttonState("mute-button", buttonMuted ? "muted" : "mic", buttonMuted ? "Unmute" : "Mute");
   get("mute-button").setAttribute("aria-pressed", String(buttonMuted));
   get("status-actions").hidden = status.stage === "Idle";
   get("mute-button").hidden = !streaming;
+  get("hold-mute-button").hidden = !streaming;
+  if (!streaming) setHoldMute(false);
   get<HTMLButtonElement>("disconnect-button").disabled = status.stage === "Idle";
   const selector = get<HTMLSelectElement>("outputs");
   const newEndpointKey = JSON.stringify([state.endpoints, state.selected_output]);
@@ -387,6 +393,8 @@ function render(state: Snapshot) {
   }
   buttonState("pause-button", recorded?.[1] ? "play" : "pause", recorded?.[1] ? "Resume" : "Pause");
   get<HTMLButtonElement>("record-button").hidden = Boolean(recorded);
+  get("record-source").hidden = Boolean(recorded);
+  get("original-warning").hidden = value("record-source") !== "original";
   get<HTMLButtonElement>("record-button").disabled = !streaming || Boolean(recorded) || state.saving;
   get("recording-active").hidden = !recorded;
   for (const id of ["pause-button", "stop-button", "marker-button"]) get<HTMLButtonElement>(id).disabled = !recorded;
@@ -396,42 +404,26 @@ function render(state: Snapshot) {
     buttonState("marker-button", "marker", "Add marker");
   }
   write("record-problem", state.recording_problem);
-  const processing = status.denoiser ? [status.denoiser, status.dsp_ms ? `${status.dsp_ms} ms delay` : "",
-    status.compute_ms > 0 ? `${status.compute_ms.toFixed(2)} ms processing per block` : ""].filter(Boolean).join(" · ") : "";
-  write("processing", processing);
-  write("dsp-status", processing || (state.audio.suppression && state.audio.strength ? "Ready for microphone input" : "Off · Original audio passes through this stage."));
-  const guidance: Record<string, string> = {
-    deep_filter: "For speech in noisy rooms. Runs locally on CPU with 30 ms delay.",
-    rnnoise: "For calls on slower computers. Runs locally on CPU with 10 ms delay.",
-    spectral: "For steady hum and fans. No AI model required. Adds 20 ms."
-  };
-  write("engine-help", (guidance[state.audio.engine] ?? "") + (state.audio.engine === "spectral" ? "" :
-    " AI needs 48 kHz mono or stereo. Other formats use spectral filtering.") + " Lower strength keeps more of the original sound.");
+  write("processing", streaming ? [status.denoiser, status.dsp_ms + " ms delay",
+    status.compute_ms.toFixed(2) + " ms processing per block"].filter(Boolean).join(" · ") : "");
   write("shortcut-status", state.shortcut_problem);
-  const next = JSON.stringify([state.audio, state.hotkeys, state.autostart, state.close_to_tray]);
-  const editingAudio = get("audio-controls").contains(document.activeElement)
-    || get("noise-controls").contains(document.activeElement)
-    || get("quick-audio").contains(document.activeElement);
-  if (next !== controlsKey && !editingAudio) {
+  const next = JSON.stringify([state.hotkeys, state.autostart, state.close_to_tray]);
+  if (next !== controlsKey) {
     controlsKey = next;
-    for (const [key, val] of Object.entries(state.audio)) {
-      const node = get<HTMLInputElement>(key);
-      if (typeof val === "boolean") node.checked = val; else node.value = String(val);
-    }
-    get<HTMLInputElement>("quick-suppression").checked = state.audio.suppression;
     for (const [key, val] of Object.entries(state.hotkeys)) get<HTMLSelectElement>(`key-${key}`).value = val;
     get<HTMLInputElement>("autostart").checked = state.autostart;
     get<HTMLInputElement>("close-to-tray").checked = state.close_to_tray;
-    updateSliders();
-    drawAdsr();
   }
 }
 function level(value: number) { return Math.sqrt(Math.min(1, Math.max(0, value))); }
 
 async function refresh() {
-  try { render(await call<Snapshot>("snapshot")); }
+  try {
+    audioDefaults ??= await call<AudioSettings>("audio_defaults");
+    render(await call<Snapshot>("snapshot"));
+  }
   catch (problem) { error(problem); }
-  finally { window.setTimeout(refresh, 200); }
+  finally { window.setTimeout(refresh, 250); }
 }
 
 function dialog(title: string, description: string, confirm: string, initial?: string, icon = "check", secret = false): Promise<string | null> {
@@ -586,27 +578,53 @@ async function openTake(take: Take, autoPlay = false) {
   }
 }
 
+let paletteCache: { muted: string; accent: string; live: string; background: string; generation: number } | null = null;
+let paletteGeneration = 0;
+let liveGradient: { ctx: CanvasRenderingContext2D; width: number; generation: number; tint: CanvasGradient } | null = null;
+function refreshPalette() {
+  paletteGeneration++;
+  paletteCache = null;
+  liveGradient = null;
+}
+function themePalette() {
+  if (!paletteCache) {
+    const style = getComputedStyle(document.documentElement);
+    paletteCache = {
+      muted: style.getPropertyValue("--muted").trim(),
+      accent: style.getPropertyValue("--accent").trim(),
+      live: style.getPropertyValue("--live").trim(),
+      background: style.getPropertyValue("--background").trim(),
+      generation: paletteGeneration,
+    };
+  }
+  return paletteCache;
+}
+
 function draw() {
   const canvas = get<HTMLCanvasElement>("wave");
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
   const density = window.devicePixelRatio || 1;
-  canvas.width = width * density;
-  canvas.height = height * density;
+  const pixelWidth = Math.round(width * density);
+  const pixelHeight = Math.round(height * density);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.scale(density, density);
-  const colors = getComputedStyle(document.documentElement);
-  const muted = colors.getPropertyValue("--muted").trim();
-  const accent = colors.getPropertyValue("--accent").trim();
-  const live = colors.getPropertyValue("--live").trim();
+  ctx.setTransform(density, 0, 0, density, 0, 0);
+  const swatch = themePalette();
+  const muted = swatch.muted;
+  const accent = swatch.accent;
+  const live = swatch.live;
   const player = get<HTMLAudioElement>("player");
   const duration = activeTake ? activeTake.frames / activeTake.format.rate : player.duration;
   const trimStart = Math.max(0, number("trim-start") || 0);
   const trimEnd = Number.isFinite(number("trim-end")) && number("trim-end") > 0 ? number("trim-end") : duration;
   if (duration > 0) {
-    ctx.fillStyle = colors.getPropertyValue("--background").trim();
+    ctx.fillStyle = swatch.background;
     ctx.globalAlpha = .45;
     const startX = Math.min(width, trimStart / duration * width);
     const endX = Math.max(startX, Math.min(width, trimEnd / duration * width));
@@ -631,7 +649,7 @@ function draw() {
 function navigateTo(pageName: string, preferredTakeId?: string) {
   activePage = pageName;
   document.querySelector("main")?.scrollTo(0, 0);
-  for (const page of ["connection", "library", "settings"]) get(`page-${page}`).hidden = page !== activePage;
+  for (const page of ["connection", "effects", "library", "settings"]) get(`page-${page}`).hidden = page !== activePage;
   document.querySelectorAll<HTMLButtonElement>("nav button").forEach((item) => {
     if (item.dataset.page === activePage) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
@@ -641,10 +659,7 @@ function navigateTo(pageName: string, preferredTakeId?: string) {
     positionPillSlider(document.querySelector(".segment"), 'button[aria-pressed="true"]', true);
   }
   if (activePage === "library") void run(() => loadLibrary(preferredTakeId ?? activeTake?.id));
-  if (activePage === "settings") {
-    drawAdsr();
-    if (cache?.status.stage === "Streaming" && !adsrSampling && !document.hidden) void sampleAdsr();
-  }
+  effects.visible();
 }
 
 document.querySelectorAll<HTMLButtonElement>("nav button").forEach((node) => node.onclick = () => {
@@ -697,6 +712,38 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-policy]
 }
 bind("disconnect-button", "disconnect");
 bind("mute-button", "mute");
+function setHoldMute(held: boolean) {
+  if (holdingMute === held) return;
+  holdingMute = held;
+  const node = get<HTMLButtonElement>("hold-mute-button");
+  node.setAttribute("aria-pressed", String(held));
+  buttonState("hold-mute-button", "muted", held ? "Muted" : "Hold to mute");
+  void run(() => call("hold_mute", { held }));
+}
+{
+  const holdButton = get<HTMLButtonElement>("hold-mute-button");
+  holdButton.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || holdButton.hidden) return;
+    try { holdButton.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    setHoldMute(true);
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"] as const) {
+    holdButton.addEventListener(name, () => setHoldMute(false));
+  }
+  holdButton.addEventListener("keydown", (event) => {
+    if ((event.key === " " || event.key === "Enter") && !event.repeat) {
+      event.preventDefault();
+      setHoldMute(true);
+    }
+  });
+  holdButton.addEventListener("keyup", (event) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      setHoldMute(false);
+    }
+  });
+  window.addEventListener("blur", () => setHoldMute(false));
+}
 bind("driver-button", "audio_setup");
 bind("checklist-driver", "audio_setup");
 bind("checklist-refresh", "refresh_outputs");
@@ -704,7 +751,8 @@ get("usb-accessory").hidden = !navigator.userAgent.includes("Macintosh");
 bind("usb-accessory", "usb_accessory");
 bind("refresh-outputs", "refresh_outputs");
 get("outputs").onchange = () => void run(() => call("choose_output", { id: value("outputs") || null }));
-bind("record-button", "record_start", () => ({ container: "wav", processed: true }));
+bind("record-button", "record_start", () => ({ container: "wav", processed: value("record-source") === "processed" }));
+get("record-source").onchange = () => { get("original-warning").hidden = value("record-source") !== "original"; };
 bind("pause-button", "record_pause");
 bind("stop-button", "record_stop");
 get("marker-button").onclick = () => void run(async () => {
@@ -723,37 +771,11 @@ get("open-last-take").onclick = () => {
 };
 get("gpu-option").hidden = !navigator.userAgent.includes("Windows");
 bind("broadcast", "open_link", () => ({ destination: "broadcast" }));
-function sendAudioSettings() {
-  return run(() => call("set_audio", { settings: {
-    gain_db: number("gain_db"), auto_gain: checked("auto_gain"), compression: checked("compression"), mode: value("mode"), gate: checked("gate"), threshold_db: number("threshold_db"),
-    attack_ms: number("attack_ms"), hold_ms: number("hold_ms"), release_ms: number("release_ms"),
-    suppression: checked("suppression"), engine: value("engine"), strength: number("strength")
-  } }));
-}
-get("audio-controls").onchange = get("noise-controls").onchange = () => {
-  get<HTMLInputElement>("quick-suppression").checked = checked("suppression");
-  updateSliders();
-  void sendAudioSettings();
-};
-get("quick-suppression").onchange = () => {
-  get<HTMLInputElement>("suppression").checked = checked("quick-suppression");
-  void sendAudioSettings();
-};
-function updateSliders() {
-  for (const id of ["gain_db", "strength"]) {
-    const slider = get<HTMLInputElement>(id);
-    slider.style.setProperty("--fill", ((slider.valueAsNumber - +slider.min) / (+slider.max - +slider.min) * 100) + "%");
-  }
-  const autoGain = checked("auto_gain");
-  get<HTMLInputElement>("gain_db").disabled = autoGain;
-  get("gain-row").hidden = autoGain;
-  const gainText = autoGain ? "Auto" : `${number("gain_db")} dB`;
-  write("gain-value", gainText);
-  write("strength-value", Math.round(number("strength") * 100) + "%");
-}
-get("gain_db").oninput = get("strength").oninput = () => {
-  updateSliders();
-};
+let audioDefaults: AudioSettings;
+const effects = createEffects({ call, icon: svgIcon, dialog, error });
+get("open-effects").onclick = () => navigateTo("effects");
+get("mode").onchange = () => effects.setMode(value("mode"));
+get("quick-suppression").onchange = () => effects.noise(checked("quick-suppression"));
 get("close-to-tray").onchange = () => void run(() => call("set_close_to_tray", { enabled: checked("close-to-tray") }));
 for (const key of ["mute", "talk", "marker"]) {
   const select = get<HTMLSelectElement>(`key-${key}`);
@@ -831,249 +853,6 @@ get("player").onplay = syncPlayerUi;
 get("player").onpause = syncPlayerUi;
 get("player").onended = syncPlayerUi;
 new ResizeObserver(draw).observe(get("wave"));
-function drawAdsr() {
-  const canvas = get<HTMLCanvasElement>("adsr-wave");
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (!width || !height) return;
-  const density = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * density);
-  canvas.height = Math.round(height * density);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.scale(density, density);
-  const colors = getComputedStyle(document.documentElement);
-  const surface = colors.getPropertyValue("--surface").trim();
-  const accent = colors.getPropertyValue("--accent").trim();
-  const live = colors.getPropertyValue("--live").trim();
-  const muted = colors.getPropertyValue("--muted").trim();
-  const border = colors.getPropertyValue("--border").trim();
-
-  const gateOn = checked("gate");
-  const threshold = Math.max(-90, Math.min(0, Number.isFinite(number("threshold_db")) ? number("threshold_db") : -35));
-  const attack = Math.max(1, Math.min(1000, Number.isFinite(number("attack_ms")) ? number("attack_ms") : 5));
-  const hold = Math.max(0, Math.min(2000, Number.isFinite(number("hold_ms")) ? number("hold_ms") : 80));
-  const release = Math.max(1, Math.min(3000, Number.isFinite(number("release_ms")) ? number("release_ms") : 120));
-
-  const padX = 16, top = 28, bottom = height - 30;
-  const plotW = Math.max(1, width - padX * 2);
-  const plotH = Math.max(1, bottom - top);
-  const preW = 20, postW = 20;
-  const aVis = Math.max(26, Math.sqrt(attack) * 5.2);
-  const hVis = hold <= 0 ? 0 : Math.max(22, Math.sqrt(hold) * 4.5);
-  const rVis = Math.max(30, Math.sqrt(release) * 5.2);
-  const scale = plotW / (preW + aVis + hVis + rVis + postW);
-  const xPre = padX + preW * scale;
-  const xAtk = xPre + aVis * scale;
-  const xHld = xAtk + hVis * scale;
-  const xRel = xHld + rVis * scale;
-  const xEnd = padX + plotW;
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.font = "600 12px Instrument, system-ui, sans-serif";
-
-  // Threshold horizontal solid line
-  const threshY = bottom - ((threshold + 90) / 90) * plotH;
-  ctx.save();
-  ctx.strokeStyle = border;
-  ctx.globalAlpha = 0.8;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(padX, threshY);
-  ctx.lineTo(xEnd, threshY);
-  ctx.stroke();
-  ctx.restore();
-
-  // Live audio output trace mapped to [-90, 0] dB
-  if (adsrPeaks.length > 0 && cache?.status.stage === "Streaming") {
-    const outStep = plotW / adsrPeaks.length;
-    ctx.save();
-    ctx.fillStyle = live;
-    ctx.globalAlpha = 0.22;
-    ctx.beginPath();
-    ctx.moveTo(padX, bottom);
-    for (let i = 0; i < adsrPeaks.length; i++) {
-      const db = adsrPeaks[i] > 0 ? Math.max(-90, Math.min(0, 20 * Math.log10(adsrPeaks[i]))) : -90;
-      const py = bottom - ((db + 90) / 90) * plotH;
-      ctx.lineTo(padX + (i + 0.5) * outStep, py);
-    }
-    ctx.lineTo(xEnd, bottom);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = live;
-    ctx.globalAlpha = 0.72;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    for (let i = 0; i < adsrPeaks.length; i++) {
-      const db = adsrPeaks[i] > 0 ? Math.max(-90, Math.min(0, 20 * Math.log10(adsrPeaks[i]))) : -90;
-      const py = bottom - ((db + 90) / 90) * plotH;
-      const px = padX + (i + 0.5) * outStep;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.stroke();
-
-    const latestPeak = adsrPeaks[adsrPeaks.length - 1] ?? 0;
-    const latestDb = latestPeak > 0 ? Math.max(-90, Math.min(0, 20 * Math.log10(latestPeak))) : -90;
-    const outLabel = `Output ${Math.round(latestDb)} dB`;
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = live;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.fillText(outLabel, xEnd, 8);
-    ctx.restore();
-  }
-
-  // Vertical solid phase dividers
-  ctx.save();
-  ctx.strokeStyle = border;
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = 1;
-  for (const x of hVis > 0 ? [xPre, xAtk, xHld, xRel] : [xPre, xAtk, xRel]) {
-    ctx.beginPath();
-    ctx.moveTo(x, top);
-    ctx.lineTo(x, bottom);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Envelope path points
-  const points: [number, number][] = [[padX, bottom], [xPre, bottom]];
-  const steps = 28;
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const env = 1 - Math.exp(-4.5 * t);
-    points.push([xPre + (xAtk - xPre) * t, bottom - env * plotH]);
-  }
-  if (hVis > 0) points.push([xHld, top]);
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const env = Math.exp(-4.5 * t);
-    points.push([xHld + (xRel - xHld) * t, bottom - env * plotH]);
-  }
-  points.push([xRel, bottom], [xEnd, bottom]);
-
-  // Gradient fill under ADSR curve
-  ctx.save();
-  ctx.globalAlpha = gateOn ? 0.24 : 0.1;
-  const fillGrad = ctx.createLinearGradient(0, top, 0, bottom);
-  fillGrad.addColorStop(0, gateOn ? live : muted);
-  fillGrad.addColorStop(1, "transparent");
-  ctx.fillStyle = fillGrad;
-  ctx.beginPath();
-  ctx.moveTo(points[0][0], bottom);
-  for (const [px, py] of points) ctx.lineTo(px, py);
-  ctx.lineTo(points[points.length - 1][0], bottom);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  // Solid envelope stroke
-  ctx.save();
-  ctx.strokeStyle = gateOn ? accent : muted;
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
-  ctx.stroke();
-  ctx.restore();
-
-  // Threshold badge (solid pill so line never crosses label)
-  const threshText = `Threshold ${Math.round(threshold)} dB`;
-  const textW = ctx.measureText(threshText).width;
-  const badgeW = textW + 14;
-  const badgeH = 20;
-  const badgeY = Math.max(6, Math.min(bottom - badgeH - 2, threshY - badgeH / 2));
-  ctx.save();
-  ctx.fillStyle = surface;
-  ctx.beginPath();
-  ctx.roundRect(padX, badgeY, badgeW, badgeH, 6);
-  ctx.fill();
-  ctx.fillStyle = muted;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(threshText, padX + 7, badgeY + badgeH / 2 + 0.5);
-  ctx.restore();
-
-  // Phase labels along bottom
-  ctx.fillStyle = gateOn ? accent : muted;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-  ctx.fillText(`Attack ${Math.round(attack)} ms`, (xPre + xAtk) / 2, bottom + 8);
-  if (hVis > 0) ctx.fillText(`Hold ${Math.round(hold)} ms`, (xAtk + xHld) / 2, bottom + 8);
-  ctx.fillText(`Release ${Math.round(release)} ms`, (xHld + xRel) / 2, bottom + 8);
-
-  if (!gateOn) {
-    ctx.fillStyle = muted;
-    ctx.textAlign = adsrPeaks.length > 0 && cache?.status.stage === "Streaming" ? "left" : "right";
-    ctx.textBaseline = "top";
-    ctx.fillText("Gate off", adsrPeaks.length > 0 && cache?.status.stage === "Streaming" ? padX : xEnd, 8);
-  }
-}
-
-let adsrPeaks: number[] = [];
-let adsrSampling = false;
-async function sampleAdsr() {
-  if (activePage !== "settings" || cache?.status.stage !== "Streaming" || document.hidden) {
-    adsrSampling = false;
-    return;
-  }
-  adsrSampling = true;
-  try {
-    adsrPeaks = await call<number[]>("live_waveform");
-    drawAdsr();
-    window.setTimeout(sampleAdsr, 50);
-  } catch {
-    adsrSampling = false;
-  }
-}
-
-get("auto-threshold").onclick = () => void run(async () => {
-  const btn = get<HTMLButtonElement>("auto-threshold");
-  btn.disabled = true;
-  btn.textContent = "Measuring…";
-  try {
-    const db = await call<number>("measure_threshold");
-    get<HTMLInputElement>("threshold_db").value = String(db);
-    drawAdsr();
-    await sendAudioSettings();
-  } finally {
-    btn.textContent = "Auto";
-    btn.disabled = cache?.status.stage !== "Streaming";
-  }
-});
-
-{
-  const adsrCanvas = get("adsr-wave");
-  let draggingThreshold = false;
-  const updateThresholdFromPointer = (event: PointerEvent) => {
-    const rect = adsrCanvas.getBoundingClientRect();
-    const top = 28, bottom = rect.height - 30;
-    const plotH = Math.max(1, bottom - top);
-    const ratio = Math.max(0, Math.min(1, (bottom - (event.clientY - rect.top)) / plotH));
-    const db = Math.round(ratio * 90 - 90);
-    get<HTMLInputElement>("threshold_db").value = String(db);
-    drawAdsr();
-  };
-  adsrCanvas.addEventListener("pointerdown", (event) => {
-    draggingThreshold = true;
-    adsrCanvas.setPointerCapture(event.pointerId);
-    updateThresholdFromPointer(event);
-  });
-  adsrCanvas.addEventListener("pointermove", (event) => {
-    if (draggingThreshold) updateThresholdFromPointer(event);
-  });
-  const finishDrag = () => {
-    if (!draggingThreshold) return;
-    draggingThreshold = false;
-    void sendAudioSettings();
-  };
-  adsrCanvas.addEventListener("pointerup", finishDrag);
-  adsrCanvas.addEventListener("pointercancel", finishDrag);
-}
-
 new ResizeObserver(fitAllDeviceNames).observe(get("devices"));
 {
   const tabsNav = document.querySelector<HTMLElement>("nav.tabs");
@@ -1134,16 +913,10 @@ new ResizeObserver(fitAllDeviceNames).observe(get("devices"));
   window.addEventListener("blur", closeMenu);
 }
 
-for (const id of ["threshold_db", "attack_ms", "hold_ms", "release_ms"]) {
-  get(id).addEventListener("input", drawAdsr);
-}
-get("gate").addEventListener("change", drawAdsr);
-new ResizeObserver(drawAdsr).observe(get("adsr-wave"));
-
 function applyTheme(theme: string) {
   document.documentElement.dataset.theme = theme || "system";
+  refreshPalette();
   if (activeTake) draw();
-  if (activePage === "settings") drawAdsr();
 }
 get("theme").onchange = () => {
   const theme = value("theme");
@@ -1151,15 +924,15 @@ get("theme").onchange = () => {
   void run(() => call("set_theme", { theme }));
 };
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  refreshPalette();
   if (activeTake) draw();
-  if (activePage === "settings") drawAdsr();
 });
 get("visualization").onchange = () => void run(() => call("set_visualization", { style: value("visualization") }));
 
 const waveCanvas = get<HTMLCanvasElement>("live-wave");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 document.addEventListener("pointerdown", (event) => {
-  if (reducedMotion.matches || event.button !== 0) return;
+  if (reducedMotion.matches || event.button !== 0 || (event.target as Element)?.closest("#page-effects")) return;
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
     "button:not(:disabled), summary, label.toggle, .preferences label",
   );
@@ -1208,12 +981,15 @@ function drawLive(peaks: number[], style: string) {
   }
   ctx.clearRect(0, 0, width, height);
   const mid = height / 2, step = width / peaks.length;
-  const colors = getComputedStyle(waveCanvas);
-  const tint = ctx.createLinearGradient(0, 0, width, 0);
-  tint.addColorStop(0, colors.getPropertyValue("--live"));
-  tint.addColorStop(.5, colors.getPropertyValue("--accent"));
-  tint.addColorStop(1, colors.getPropertyValue("--live"));
-  ctx.strokeStyle = ctx.fillStyle = tint;
+  const swatch = themePalette();
+  if (!liveGradient || liveGradient.ctx !== ctx || liveGradient.width !== width || liveGradient.generation !== swatch.generation) {
+    const tint = ctx.createLinearGradient(0, 0, width, 0);
+    tint.addColorStop(0, swatch.live);
+    tint.addColorStop(.5, swatch.accent);
+    tint.addColorStop(1, swatch.live);
+    liveGradient = { ctx, width, generation: swatch.generation, tint };
+  }
+  ctx.strokeStyle = ctx.fillStyle = liveGradient.tint;
   ctx.lineCap = "round";
   ctx.globalAlpha = 1;
   // Same dB scale and smoothstep edge envelope as Android's LiveWaveform.

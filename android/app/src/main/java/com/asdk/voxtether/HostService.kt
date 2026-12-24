@@ -33,8 +33,6 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -68,6 +66,7 @@ internal data class HostState(
     val format: JSONObject? = null,
     val routedInputId: Int? = null,
     val pcStatus: String = "",
+    val muted: Boolean = false,
     val rttMs: Int? = null,
     val problem: String = "",
 )
@@ -80,6 +79,8 @@ class HostService : Service() {
         internal const val APPROVE = "approve"
         internal const val DECLINE = "decline"
         internal const val DISCONNECT = "disconnect"
+        internal const val MUTE = "mute"
+        internal const val UNMUTE = "unmute"
         private val qrAutoApprove = AtomicReference<Pair<String, Long>?>(null)
 
         internal fun allowQrAutoApprove(code: String) {
@@ -94,6 +95,7 @@ class HostService : Service() {
     private val approval = ArrayBlockingQueue<Boolean>(1)
     private val random = SecureRandom()
     private val disconnectRequested = AtomicBoolean(false)
+    @Volatile private var muted = false
     @Volatile private var running = false
     @Volatile private var activeMode = "Wi-Fi"
     @Volatile private var listener: SSLServerSocket? = null
@@ -111,9 +113,11 @@ class HostService : Service() {
         when (intent?.action) {
             STOP -> {
                 running = false
+                muted = false
                 clearQrAutoApprove()
                 approval.offer(false)
                 disconnectRequested.set(true)
+                state.update { it.copy(muted = false) }
                 if (client == null) {
                     stopSelf()
                 } else {
@@ -127,9 +131,19 @@ class HostService : Service() {
             APPROVE -> approval.offer(true)
             DECLINE -> approval.offer(false)
             DISCONNECT -> {
+                muted = false
                 disconnectRequested.set(true)
                 approval.offer(false)
+                state.update { it.copy(muted = false) }
                 if (state.value.format == null) runCatching { client?.close() }
+            }
+            MUTE -> {
+                muted = true
+                state.update { it.copy(muted = true) }
+            }
+            UNMUTE -> {
+                muted = false
+                state.update { it.copy(muted = false) }
             }
             else -> if (intent != null) {
                 val mode = intent.getStringExtra("mode") ?: "Wi-Fi"
@@ -323,6 +337,8 @@ class HostService : Service() {
 
     private fun serve(socket: SSLSocket, secret: ByteArray, pin: ByteArray): ByteArray {
         disconnectRequested.set(false)
+        muted = false
+        state.update { it.copy(muted = false) }
         socket.soTimeout = 4000
         socket.tcpNoDelay = true
         socket.startHandshake()
@@ -387,15 +403,19 @@ class HostService : Service() {
         val probe = AtomicLong(-1L)
         val styleReply = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val reader = thread(name = "voxtether-control", isDaemon = true) {
+            val waveformSize = waveform.value.size
+            val waveformBuffers = arrayOf(FloatArray(waveformSize), FloatArray(waveformSize))
             try {
                 while (running && !socket.isClosed) {
                     val message = input.control()
                     if (message.has("peak")) {
                         val processedPeak = message.optDouble("peak", 0.0).toFloat().coerceIn(0f, 1f)
                         val prev = waveform.value
-                        waveform.value = FloatArray(prev.size) { index ->
-                            if (index < prev.lastIndex) prev[index + 1] else processedPeak
-                        }
+                        // Reuse two buffers so each peak update avoids a new array.
+                        val target = if (prev === waveformBuffers[0]) waveformBuffers[1] else waveformBuffers[0]
+                        for (index in 0 until target.lastIndex) target[index] = prev[index + 1]
+                        target[target.lastIndex] = processedPeak
+                        waveform.value = target
                         continue
                     }
                     // Desktop echoes the selected style. A pending local edit wins
@@ -435,7 +455,6 @@ class HostService : Service() {
                 getSystemService(NotificationManager::class.java).notify(1, notification("Streaming to $label"))
                 val blockBytes = (capture.rate / 100) * capture.frameBytes
                 val bytes = ByteArray(blockBytes)
-                val buffer = ByteBuffer.allocateDirect(blockBytes).order(ByteOrder.LITTLE_ENDIAN)
                 var frame = 0L
                 var lastStatus = 0L
                 var lastFormat = capture.info.toString()
@@ -444,15 +463,13 @@ class HostService : Service() {
                         runCatching { output.control(JSONObject().put("disconnect", true)) }
                         break
                     }
-                    buffer.clear()
-                    val count = capture.record.read(buffer, blockBytes, AudioRecord.READ_BLOCKING)
+                    val count = capture.record.read(bytes, 0, blockBytes, AudioRecord.READ_BLOCKING)
                     if (disconnectRequested.compareAndSet(true, false) || !running) {
                         runCatching { output.control(JSONObject().put("disconnect", true)) }
                         break
                     }
                     check(count > 0 && count % capture.frameBytes == 0) { "Microphone read failed ($count)" }
-                    buffer.position(0)
-                    buffer.get(bytes, 0, count)
+                    if (muted) bytes.fill(0, 0, count)
                     val now = SystemClock.elapsedRealtimeNanos()
                     val ping = probe.getAndSet(-1L)
                     if (ping >= 0) {
@@ -488,6 +505,8 @@ class HostService : Service() {
                 output.control(JSONObject().put("error", error.message ?: "Capture stopped"))
             }
         } finally {
+            muted = false
+            state.update { it.copy(muted = false) }
             runCatching { socket.close() }
             waveform.value = FloatArray(waveform.value.size)
             reader.join(100)

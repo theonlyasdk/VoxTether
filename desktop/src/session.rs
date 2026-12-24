@@ -120,6 +120,9 @@ pub struct Inner {
     pub root: PathBuf,
     pub recordings: PathBuf,
     pub prefs: Mutex<Preferences>,
+    saving_prefs: Mutex<()>,
+    pub audio_preview: Mutex<Option<audio::Settings>>,
+    pub meter: crate::effects::meter::Meter,
     pub status: Mutex<Status>,
     pub device_output: Mutex<Arc<Mutex<OutputStatus>>>,
     pub endpoints: Mutex<Vec<Endpoint>>,
@@ -131,6 +134,7 @@ pub struct Inner {
     pub last_take_id: Mutex<Option<String>>,
     pub recording_problem: Mutex<String>,
     pub manual_mute: Mutex<bool>,
+    pub hold_mute: Mutex<bool>,
     pub ptt_held: Mutex<bool>,
     pub invite: Mutex<Option<crate::pairing::Invite>>,
     pub auto_usb: Mutex<bool>,
@@ -186,6 +190,7 @@ impl App {
         } else {
             Preferences::default()
         };
+        prefs.audio.clamp();
         if prefs.id.is_empty() {
             prefs.id = recording::identifier()?;
             recording::save_json(&path, &prefs)?;
@@ -202,6 +207,9 @@ impl App {
             root,
             recordings,
             prefs: Mutex::new(prefs),
+            saving_prefs: Mutex::default(),
+            audio_preview: Mutex::default(),
+            meter: crate::effects::meter::Meter::default(),
             status: Mutex::new(Status::default()),
             device_output: Mutex::new(Arc::default()),
             endpoints: Mutex::new(endpoints),
@@ -213,6 +221,7 @@ impl App {
             last_take_id: Mutex::default(),
             recording_problem: Mutex::new(recovery),
             manual_mute: Mutex::default(),
+            hold_mute: Mutex::default(),
             ptt_held: Mutex::default(),
             invite: Mutex::default(),
             auto_usb: Mutex::default(),
@@ -234,11 +243,12 @@ impl App {
     }
 
     pub fn persist(&self, update: impl FnOnce(&mut Preferences)) -> Result<()> {
-        let mut prefs = self.0.prefs.lock().unwrap();
-        let mut next = prefs.clone();
+        // Serialize writers but keep the audio reader free during fsync.
+        let _writer = self.0.saving_prefs.lock().unwrap();
+        let mut next = self.0.prefs.lock().unwrap().clone();
         update(&mut next);
         recording::save_json(&self.0.root.join("settings.json"), &next)?;
-        *prefs = next;
+        *self.0.prefs.lock().unwrap() = next;
         Ok(())
     }
 
@@ -275,7 +285,9 @@ impl App {
         let mut status = self.0.status.lock().unwrap().clone();
         status.manual_mute = *self.0.manual_mute.lock().unwrap();
         status.muted = status.manual_mute
-            || (prefs.audio.mode == Mode::PushToTalk && !*self.0.ptt_held.lock().unwrap());
+            || *self.0.hold_mute.lock().unwrap()
+            || (prefs.audio.mode == Mode::PushToTalk && !*self.0.ptt_held.lock().unwrap())
+            || (prefs.audio.mode == Mode::PushToMute && *self.0.ptt_held.lock().unwrap());
         Snapshot {
             resume_usb: *self.0.auto_usb.lock().unwrap(),
             devices,
@@ -307,7 +319,9 @@ impl App {
 
     pub fn muted(&self, mode: Mode) -> bool {
         *self.0.manual_mute.lock().unwrap()
+            || *self.0.hold_mute.lock().unwrap()
             || (mode == Mode::PushToTalk && !*self.0.ptt_held.lock().unwrap())
+            || (mode == Mode::PushToMute && *self.0.ptt_held.lock().unwrap())
     }
 
     pub fn toggle_mute(&self) {
@@ -387,6 +401,7 @@ impl App {
         }
         self.0.cancel.send_modify(|generation| *generation += 1);
         *self.0.status.lock().unwrap() = Status::default();
+        *self.0.hold_mute.lock().unwrap() = false;
         *self.0.device_output.lock().unwrap() = Arc::default();
         self.mark_disconnected();
         if forget_resume {
@@ -483,10 +498,10 @@ impl App {
                 let stage_idle = app.0.status.lock().unwrap().stage == "Idle";
                 let has_peers = !app.0.prefs.lock().unwrap().peers.is_empty();
                 if stage_idle && has_peers {
-                    if tick > 0 && tick % 8 == 0 {
+                    if tick > 0 && tick % 24 == 0 {
                         app.0.browser.refresh();
                     }
-                    let adb_interval = if adb_missing { 10 } else { 2 };
+                    let adb_interval = if adb_missing { 10 } else { 4 };
                     let check_adb = tick % adb_interval == 0;
                     let check_suppressed = tick % 2 == 0;
                     let (_, missing) = app.autoconnect_once_internal(check_adb, check_suppressed).await;
@@ -1264,7 +1279,10 @@ impl App {
             Ok(StreamEnd::Closed)
         };
         let receive = async {
-            let mut format: Option<Format> = None;
+            let mut formats: Option<(Format, Format)> = None;
+            let mut frame_buffer = Vec::new();
+            let mut processed_bytes = Vec::new();
+            let mut selected_output: Option<String> = None;
             let mut expected_frame = 0;
             let mut wave_frames = 0;
             let mut wave_peak = 0f32;
@@ -1274,9 +1292,12 @@ impl App {
             let mut processor = Processor::default();
             let mut current_output = String::new();
             loop {
-                let next = timeout(Duration::from_secs(2), protocol::read_frame(&mut reader))
-                    .await
-                    .context("Audio timed out. Reconnecting to the phone.")??;
+                let next = timeout(
+                    Duration::from_secs(2),
+                    protocol::read_frame(&mut reader, &mut frame_buffer),
+                )
+                .await
+                .context("Audio timed out. Reconnecting to the phone.")??;
                 match next {
                     Frame::Control(value) => {
                         if value.get("disconnect").and_then(serde_json::Value::as_bool)
@@ -1299,7 +1320,7 @@ impl App {
                         }
                         if let Some(details) = value.get("details") {
                             let updated: Format = serde_json::from_value(details.clone())?;
-                            let current = format
+                            let (current, _) = formats
                                 .as_ref()
                                 .context("Device details arrived before format")?;
                             ensure!(
@@ -1308,8 +1329,8 @@ impl App {
                                     && current.sample == updated.sample,
                                 "PCM format changed without a format announcement"
                             );
-                            self.0.status.lock().unwrap().format = Some(updated.clone());
-                            format = Some(updated);
+                            formats = Some((updated.clone(), recording_format(&updated, true)));
+                            self.0.status.lock().unwrap().format = Some(updated);
                             continue;
                         }
                         let new: Format = serde_json::from_value(
@@ -1326,7 +1347,8 @@ impl App {
                         current_output.clear();
                         stem = None;
                         processor = Processor::default();
-                        format = Some(new.clone());
+                        self.0.meter.reset();
+                        formats = Some((new.clone(), recording_format(&new, true)));
                         *self.0.status.lock().unwrap() = Status {
                             stage: "Streaming",
                             address: endpoint.to_string(),
@@ -1341,7 +1363,9 @@ impl App {
                         phone_time_ns,
                         pcm,
                     } => {
-                        let format = format.as_ref().context("Audio arrived before its format")?;
+                        let (format, processed_format) = formats
+                            .as_ref()
+                            .context("Audio arrived before its format")?;
                         let frames = pcm.len() / format.frame_bytes();
                         ensure!(
                             frames > 0
@@ -1357,9 +1381,11 @@ impl App {
                             jitter_ms = jitter_ms * 0.94 + difference.abs() * 0.06;
                         }
                         previous = Some((phone_time_ns, now));
-                        let (settings, selected_output) = {
+                        let settings = {
                             let prefs = self.0.prefs.lock().unwrap();
-                            (prefs.audio.clone(), prefs.output.clone())
+                            selected_output.clone_from(&prefs.output);
+                            self.0.audio_preview.lock().unwrap().as_ref()
+                                .unwrap_or(&prefs.audio).clone()
                         };
                         let mut samples: Vec<_> = pcm
                             .chunks_exact(format.sample.bytes())
@@ -1368,26 +1394,26 @@ impl App {
                         let input_peak = audio::peak(&samples);
                         let muted = self.muted(settings.mode);
                         let compute_start = Instant::now();
-                        processor.process(&mut samples, format, &settings, muted);
+                        let output_peak = processor.process(&mut samples, format, &settings, muted);
                         let compute_ms = compute_start.elapsed().as_secs_f32() * 1000.;
-                        let output_peak = audio::peak(&samples);
+                        self.0.meter.push(
+                            input_peak, output_peak, processor.levels, &samples,
+                            format.channels as usize, format.rate,
+                        );
                         {
                             let mut writer = self.0.recording.lock().unwrap();
                             if let Some(recording) = writer.as_mut() {
-                                let processed = recording.processed;
-                                let data;
-                                let input = if processed {
-                                    data = samples
-                                        .iter()
-                                        .flat_map(|sample| sample.to_le_bytes())
-                                        .collect::<Vec<_>>();
-                                    data.as_slice()
+                                let result = if recording.processed {
+                                    processed_bytes.clear();
+                                    processed_bytes.reserve(samples.len() * 4);
+                                    for sample in &samples {
+                                        processed_bytes.extend_from_slice(&sample.to_le_bytes());
+                                    }
+                                    recording.append(processed_format, &processed_bytes)
                                 } else {
-                                    pcm.as_slice()
+                                    recording.append(format, pcm)
                                 };
-                                if let Err(error) =
-                                    recording.append(&recording_format(format, processed), input)
-                                {
+                                if let Err(error) = result {
                                     *self.0.recording_problem.lock().unwrap() =
                                         format!("Recording retained for recovery: {error:#}");
                                     *writer = None;
@@ -1695,6 +1721,67 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
+    // Explicit opt-in only. Use a previously paired host and an isolated
+    // receiver. No audio files, playback devices or changes to saved settings.
+    #[tokio::test]
+    #[ignore = "requires a paired Android host in USB mode"]
+    async fn live_usb_effects() -> Result<()> {
+        let path = std::env::var_os("VOXTETHER_USB_SETTINGS").context("Set VOXTETHER_USB_SETTINGS")?;
+        let prefs: Preferences = serde_json::from_reader(std::fs::File::open(path)?)?;
+        let (address, code) = crate::pairing::probe()?;
+        ensure!(address == crate::pairing::USB, "Select USB debugging on the phone");
+        let (pin, _) = protocol::pairing_code(&code)?;
+        let peer = prefs.peers.iter().find(|p| p.pin == pin).context("Pair this phone first")?;
+        let scratch = tempfile::tempdir()?;
+        let app = App::new(scratch.path().to_owned())?;
+        app.0.endpoints.lock().unwrap().clear();
+        let tunnel = crate::pairing::Forward::open()?;
+        let mut stream = protocol::connect(tunnel.0, None, pin).await?;
+        protocol::authenticate(&mut stream, &prefs.id, &computer_name(), &peer.token, false).await?;
+        let check = async {
+            let mut s = audio::Settings {
+                equalizer: true, compression: true, de_esser: true, drive: true,
+                reverb: true, delay: true, gate: true, threshold_db: -90.,
+                ..audio::Settings::default()
+            };
+            let mut active = 0;
+            let mut peak = 0f32;
+            let mut worst = 0f32;
+            for i in 0..150 {
+                s.bands[2].db = ((i % 25) as f32 - 12.) * 0.5;
+                s.bypass = (40..60).contains(&i);
+                if i == 70 { s.order.swap(2, 3); }
+                *app.0.audio_preview.lock().unwrap() = Some(s.clone());
+                let muted = (100..110).contains(&i);
+                *app.0.manual_mute.lock().unwrap() = muted;
+                sleep(Duration::from_millis(40)).await;
+                let status = app.0.status.lock().unwrap().clone();
+                if status.stage != "Streaming" { continue; }
+                if active == 0 {
+                    let f = status.format.as_ref().unwrap();
+                    eprintln!("USB: {} Hz, {} channels, {:?}", f.rate, f.channels, f.sample);
+                }
+                let _ = app.0.meter.read(true);
+                active += 1;
+                peak = peak.max(status.input);
+                worst = worst.max(status.compute_ms);
+                ensure!(status.output.is_finite() && status.output <= 1.);
+                if muted && status.muted { ensure!(status.output == 0.); }
+            }
+            eprintln!("{active} live checks, input peak {peak:.4}, max smoothed DSP {worst:.3} ms");
+            ensure!(active >= 100 && peak > 0., "No sustained mic signal");
+            ensure!(std::fs::read_dir(&app.0.recordings)?.next().is_none());
+            Ok(())
+        };
+        tokio::select! {
+            result = app.stream(stream, tunnel.0, peer.name.clone(), true) => {
+                result?;
+                bail!("Phone disconnected during verification")
+            },
+            result = check => result,
+        }
+    }
+
     fn sample_peer(name: &str, address: &str, service: Option<&str>, usb: bool, byte: u8) -> Peer {
         Peer {
             name: name.into(),
@@ -1833,7 +1920,7 @@ mod tests {
             let acceptor = TlsAcceptor::from(Arc::new(server));
             let (tcp, _) = listener.accept().await?;
             let mut tls = acceptor.accept(tcp).await?;
-            let _auth = protocol::read_frame(&mut tls).await?;
+            let _auth = protocol::read_frame(&mut tls, &mut Vec::new()).await?;
             protocol::control(
                 &mut tls,
                 json!({"accepted": true, "name": "VoxTether · Test", "service": "svc-test"}),
@@ -1909,7 +1996,7 @@ mod tests {
             // Session 1: accept auto-connect, then phone sends disconnect while keeping listener open.
             let (tcp1, _) = listener.accept().await?;
             let mut tls1 = acceptor.accept(tcp1).await?;
-            let _ = protocol::read_frame(&mut tls1).await?;
+            let _ = protocol::read_frame(&mut tls1, &mut Vec::new()).await?;
             protocol::control(
                 &mut tls1,
                 json!({"accepted": true, "name": "VoxTether · Test", "service": "svc-wifi"}),
@@ -1977,7 +2064,7 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await?;
             let mut tls = acceptor.accept(tcp).await?;
-            let _ = protocol::read_frame(&mut tls).await?;
+            let _ = protocol::read_frame(&mut tls, &mut Vec::new()).await?;
             protocol::control(&mut tls, json!({"error": "Check failed."})).await?;
             Ok::<_, anyhow::Error>(())
         });

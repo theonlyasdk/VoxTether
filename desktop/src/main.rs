@@ -8,6 +8,7 @@ mod accessory_mac;
 mod audio;
 mod containers;
 mod discovery;
+mod effects;
 mod noise;
 mod pairing;
 mod protocol;
@@ -295,14 +296,43 @@ fn mute(app: State<App>) {
 }
 
 #[tauri::command]
-fn set_audio(app: State<App>, mut settings: audio::Settings) -> Reply<()> {
+fn hold_mute(app: State<App>, held: bool) {
+    *app.0.hold_mute.lock().unwrap() = held;
+}
+
+#[tauri::command]
+fn audio_defaults() -> audio::Settings {
+    audio::Settings::default()
+}
+
+#[tauri::command]
+fn effects_meter(app: State<App>, spectrum: bool) -> effects::meter::Reading {
+    app.0.meter.read(spectrum)
+}
+
+#[tauri::command]
+async fn set_audio(app: State<'_, App>, mut settings: audio::Settings, preview: bool) -> Reply<()> {
     settings.clamp();
-    let changed = app.0.prefs.lock().unwrap().audio.mode != settings.mode;
+    let mode = app.0.prefs.lock().unwrap().audio.mode;
+    if preview {
+        // A drag may preview tone controls but must never change push-to-talk.
+        settings.mode = mode;
+        *app.0.audio_preview.lock().unwrap() = Some(settings);
+        return Ok(());
+    }
+    let state = app.inner().clone();
+    let changed = mode != settings.mode;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        state.persist(|prefs| prefs.audio = settings)
+    }).await;
+    *app.0.audio_preview.lock().unwrap() = None;
+    reply(result.map_err(anyhow::Error::from).and_then(|result| result))?;
     if changed {
         *app.0.ptt_held.lock().unwrap() = false;
+        *app.0.hold_mute.lock().unwrap() = false;
         *app.0.manual_mute.lock().unwrap() = false;
     }
-    reply(app.persist(|prefs| prefs.audio = settings))
+    Ok(())
 }
 
 #[tauri::command]
@@ -676,7 +706,10 @@ fn entry() -> Result<()> {
             disconnect,
             forget,
             mute,
+            hold_mute,
             set_audio,
+            audio_defaults,
+            effects_meter,
             set_hotkeys,
             choose_output,
             refresh_outputs,

@@ -18,7 +18,10 @@ const darkShadows = [
 const darkVars = `${variables(tokens.dark)}\n${darkShadows}`;
 await Promise.all([
   writeFile(new URL('policies.js', ui), 'export default ' + JSON.stringify(policies) + ';\n'),
-  writeFile(new URL('main.js', ui), stripTypeScriptTypes(await readFile(new URL('./frontend/main.ts', import.meta.url), 'utf8'))),
+  ...['main', 'effects', 'fx-model', 'fx-graph'].map(async (name) => {
+    const source = await readFile(new URL(`./frontend/${name}.ts`, import.meta.url), 'utf8');
+    await writeFile(new URL(`${name}.js`, ui), stripTypeScriptTypes(source));
+  }),
   writeFile(
     new URL('tokens.css', ui),
     `:root {\n  color-scheme: light dark;\n${variables(tokens.light)}\n${lightShadows}\n${variables(prefix('radius', tokens.radius), 'px')}\n${variables(prefix('space', tokens.space), 'px')}\n${variables(prefix('type', tokens.type), 'px')}\n  --motion: ${tokens.motion.duration}ms ${tokens.motion.easing};\n}\n:root[data-theme="light"] { color-scheme: light; }\n:root[data-theme="dark"] {\n  color-scheme: dark;\n${darkVars}\n}\n@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {\n  color-scheme: dark;\n${darkVars}\n} }\n`,

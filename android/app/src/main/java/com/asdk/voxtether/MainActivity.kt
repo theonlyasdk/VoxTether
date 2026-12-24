@@ -29,8 +29,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
@@ -55,15 +58,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -282,7 +291,7 @@ class MainActivity : ComponentActivity() {
                 titleLarge = TextStyle(fontFamily = serif, fontSize = scale.getInt("title").sp),
                 bodyLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 22.sp),
                 bodyMedium = TextStyle(fontFamily = sans, fontSize = scale.getInt("body").sp, lineHeight = 21.sp),
-                labelLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp),
+                labelLarge = TextStyle(fontFamily = sans, fontSize = scale.getInt("label").sp, lineHeight = 20.sp),
             )
             MaterialTheme(colorScheme = scheme, shapes = shapes, typography = typography) {
                 Scaffold(containerColor = scheme.background, contentWindowInsets = WindowInsets.safeDrawing) { content ->
@@ -377,12 +386,37 @@ class MainActivity : ComponentActivity() {
                                             Spacer(Modifier.height(20.dp))
                                             Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
                                                 Column(Modifier.padding(16.dp)) {
-                                                    Text(state.pcStatus.ifBlank { "Streaming" }, color = scheme.tertiary)
+                                                    val statusText = when {
+                                                        state.muted -> "Muted"
+                                                        state.pcStatus.isNotBlank() -> state.pcStatus
+                                                        else -> "Streaming"
+                                                    }
+                                                    val statusColor = if (state.muted) scheme.error else scheme.tertiary
+                                                    val metricStyle = typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                                    Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.CenterStart) {
+                                                        Text(statusText, color = statusColor, maxLines = 1, softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis)
+                                                    }
                                                     Spacer(Modifier.height(8.dp))
                                                     LiveWaveform(visualization)
                                                     Spacer(Modifier.height(8.dp))
-                                                    Text(formatSummary(it), style = typography.labelLarge)
-                                                    state.rttMs?.let { roundTrip -> Text("Link round trip $roundTrip ms", style = typography.labelLarge) }
+                                                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
+                                                        Text(formatSummary(it), style = metricStyle, maxLines = 1,
+                                                            softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
+                                                        val rttText = state.rttMs?.let { roundTrip -> "Link round trip $roundTrip ms" }
+                                                            ?: "Link round trip – ms"
+                                                        Text(rttText, style = metricStyle, maxLines = 1,
+                                                            softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                    Spacer(Modifier.height(8.dp))
+                                                    HoldMuteButton(
+                                                        muted = state.muted,
+                                                        onHoldStart = { command(HostService.MUTE) },
+                                                        onHoldEnd = { command(HostService.UNMUTE) },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
                                                     Spacer(Modifier.height(8.dp))
                                                     ActionButton("Disconnect desktop", Icons.Outlined.LinkOff,
                                                         { command(HostService.DISCONNECT) }, Modifier.fillMaxWidth())
@@ -570,6 +604,90 @@ class MainActivity : ComponentActivity() {
 
 private fun formatSummary(format: JSONObject) =
     "${format.optInt("rate")} Hz · ${format.optString("sample")} PCM · ${format.optInt("channels")} ch"
+
+@Composable
+private fun HoldMuteButton(
+    muted: Boolean,
+    onHoldStart: () -> Unit,
+    onHoldEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var held by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && held) {
+                held = false
+                onHoldEnd()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (held) {
+                held = false
+                onHoldEnd()
+            }
+        }
+    }
+    val scale by animateFloatAsState(
+        targetValue = if (held) 0.94f else 1f,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "holdMuteScale",
+    )
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = if (muted) colors.errorContainer else colors.secondaryContainer,
+        contentColor = if (muted) colors.onErrorContainer else colors.onSecondaryContainer,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(100.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    held = true
+                    onHoldStart()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.any { it.id == down.id && it.pressed }
+                            if (!active) break
+                            event.changes.forEach { if (it.id == down.id) it.consume() }
+                        }
+                    } finally {
+                        held = false
+                        onHoldEnd()
+                    }
+                }
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = "Hold to mute microphone"
+            },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (muted) "Muted · Release" else "Hold to mute",
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 @Composable
 private fun ActionButton(
@@ -801,7 +919,7 @@ private fun SettingsContent(
             SettingsRow(Icons.Outlined.LinkOff, "Forget paired computers", null, { forget = true }) {
                 Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error)
             }
-            SettingsRow(Icons.Outlined.Info, "Version", "0.1.0") {}
+            SettingsRow(Icons.Outlined.Info, "Version", "0.3.0") {}
         }
     }
     if (forget) AlertDialog({ forget = false }, title = { Text("Forget paired computers?") },

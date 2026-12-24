@@ -134,8 +134,9 @@ p + p { margin-top: 10px; }
 .status-card { display: grid; place-content: center stretch; min-height: 110px; padding: 8px 0 4px; gap: 8px; text-align: center; justify-items: center; background: transparent; border: 0; }
 .status-card h1 { overflow-wrap: anywhere; }
 .status-hero-icon { width: 40px; height: 40px; color: var(--accent); }
-.stream-status { display: flex; align-items: center; gap: 7px; font-size: var(--type-label); font-weight: 650; }
+.stream-status { display: flex; align-items: center; gap: 7px; min-height: 22px; font-size: var(--type-label); font-weight: 650; }
 .stream-status[data-live="true"] { color: var(--live); }
+.stream-status[data-concealed="true"] { visibility: hidden; }
 .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
 .form label { display: grid; gap: 5px; }
 input:not([type=checkbox]):not([type=range]), select { border: 1px solid var(--border); border-radius: var(--radius-field); background: var(--background); padding: 9px 12px; max-width: 100%; min-width: 0; }
@@ -273,7 +274,8 @@ summary { position: relative; overflow: hidden; cursor: pointer; padding: 10px 1
 .setting-row > label:not(:first-child), .setting-row > select { flex-shrink: 0; }
 .setting-row > button { flex: none; }
 .setting-row > p { min-width: 0; overflow-wrap: anywhere; }
-.detail { margin-top: 9px; font-size: 13px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.detail { margin-top: 9px; font-size: 13px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#output-details .detail > div { min-height: 1.55em; }
 .recording-header { min-height: 38px; gap: 12px; }
 .recording-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .recording-state {
@@ -340,8 +342,9 @@ dialog .actions { margin-top: var(--space-small); }
 #notice:empty, .error:empty, .detail:empty, .detail:has(> #format:empty) { display: none; }
 .stream-status::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
 .stream-status { color: var(--muted); }
-#status-actions.actions { width: min(100%, 320px); margin-top: 4px; }
+#status-actions.actions { width: min(100%, 340px); margin-top: 4px; }
 #status-actions.actions:has(> button[hidden]) { grid-template-columns: minmax(0, 180px); justify-content: center; }
+#status-actions:not(:has(> button[hidden])) #disconnect-button { grid-column: 1 / -1; }
 .output { gap: 12px; }
 .output .detail { margin: 0; }
 .live-controls {
@@ -382,7 +385,7 @@ button.compact:not(.primary):hover, #policy button:hover, #paired-list button:ho
 .settings .form, .settings .actions, .preferences, #paired-list {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px;
 }
-.settings .form > :is(label, .trim, .gate-envelope), .preferences label, #paired-list .setting-row,
+.settings .form > :is(label, .trim), .preferences label, #paired-list .setting-row,
 .settings .actions > button {
   background: var(--surface); min-height: 64px; padding: 10px 18px; border: 0; border-radius: 5px;
   justify-content: flex-start; text-align: left; font-size: 16px; font-weight: 500; gap: 12px;
@@ -390,12 +393,6 @@ button.compact:not(.primary):hover, #policy button:hover, #paired-list button:ho
 .settings select, .settings input:not([type=checkbox]):not([type=range]), #paired-list button {
   min-height: 40px; padding: 7px 12px;
 }
-.gate-envelope { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding-block: 16px !important; }
-.gate-envelope .trim { width: 100%; }
-.threshold-control { gap: 8px; }
-.threshold-control input { flex: 1; min-width: 0; }
-.threshold-control button { min-height: 40px; padding: 7px 12px; font-size: 13px; }
-#adsr-wave { width: 100%; height: 180px; border-radius: 14px; background: var(--background); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); display: block; cursor: ns-resize; touch-action: none; }
 #paired-list .setting-row { justify-content: space-between; }
 :is(.settings .form, .settings .actions, .preferences, #paired-list) > :first-child {
   border-start-start-radius: 19px; border-start-end-radius: 19px;
@@ -409,8 +406,6 @@ button.compact:not(.primary):hover, #policy button:hover, #paired-list button:ho
 .preferences label, .toggle { cursor: pointer; position: relative; overflow: hidden; }
 .settings .form > label { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
 .toggle input { justify-self: end; }
-.settings input[type=range] { grid-column: 1 / -1; }
-#gain-value, #strength-value { text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
 #save-hotkeys { border-radius: var(--radius-pill); padding-inline: 16px; min-height: 40px; color: var(--accent); background: transparent; }
 #save-hotkeys:hover { background: var(--accent-container); }
 #paired-list:empty::before { content: "No paired phones"; color: var(--muted); padding: 18px; background: var(--surface); border-radius: 19px; }
@@ -470,14 +465,9 @@ button.compact:not(.primary):hover, #policy button:hover, #paired-list button:ho
 #library-empty .icon { width: 48px; height: 48px; stroke-width: 1.4; color: var(--accent); }
 @media (max-width: 760px) { #library-empty { min-height: max(200px, calc(100dvh - 260px)); } }
 
-#engine-help { grid-column: 1 / -1; color: var(--muted); font-size: 14px; font-weight: 400; }
-#dsp-status { margin: 9px 16px 0; font-variant-numeric: tabular-nums; }
 #processing { color: var(--accent); }
 #gpu-option details { background: var(--surface); border-radius: 18px; padding: 4px; }
 #gpu-option p { margin: 0 14px 10px; color: var(--muted); font-size: 14px; }
-#engine { width: 100%; }
-@media (max-width: 960px) { #noise-controls > label:has(select) { grid-template-columns: minmax(0, 1fr); } }
-
 .context-menu {
   position: fixed; z-index: 1000; min-width: 190px; max-width: 260px; padding: 5px;
   display: grid; gap: 2px; border-radius: var(--radius-field);
