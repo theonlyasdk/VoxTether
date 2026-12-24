@@ -32,6 +32,7 @@ pub struct UpdateState {
     pub downloading: bool,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub speed_bps: u64,
     pub available: Option<UpdateInfo>,
     pub message: String,
     pub error: String,
@@ -246,7 +247,7 @@ pub async fn check_latest_release() -> Result<Option<UpdateInfo>> {
 
 pub async fn download_and_launch(
     update: &UpdateInfo,
-    mut on_progress: impl FnMut(u64, Option<u64>),
+    mut on_progress: impl FnMut(u64, Option<u64>, u64),
 ) -> Result<bool> {
     if update.install_kind == InstallKind::BrowserFallback || update.download_url.is_empty() {
         ensure!(
@@ -298,18 +299,34 @@ pub async fn download_and_launch(
     let total = response
         .content_length()
         .or((update.size > 0).then_some(update.size));
-    on_progress(0, total);
+    on_progress(0, total, 0);
 
     use std::io::Write;
     let mut file = std::fs::File::create(&part_path)?;
     let mut downloaded = 0u64;
     let mut last_report = 0u64;
+    let mut window_start = std::time::Instant::now();
+    let mut window_bytes = 0u64;
+    let mut speed_bps = 0u64;
     while let Some(chunk) = response.chunk().await? {
         file.write_all(&chunk)?;
-        downloaded += chunk.len() as u64;
-        if downloaded - last_report >= 65536 || total.is_some_and(|t| downloaded >= t) {
+        let n = chunk.len() as u64;
+        downloaded += n;
+        window_bytes += n;
+        let elapsed_ms = window_start.elapsed().as_millis() as u64;
+        if elapsed_ms >= 200 || downloaded - last_report >= 65536 || total.is_some_and(|t| downloaded >= t) {
+            if elapsed_ms >= 200 {
+                let sample = (window_bytes * 1000) / elapsed_ms.max(1);
+                speed_bps = if speed_bps == 0 {
+                    sample
+                } else {
+                    (speed_bps * 3 + sample) / 4
+                };
+                window_start = std::time::Instant::now();
+                window_bytes = 0;
+            }
             last_report = downloaded;
-            on_progress(downloaded, total);
+            on_progress(downloaded, total, speed_bps);
         }
     }
     file.sync_all()?;
@@ -325,7 +342,7 @@ pub async fn download_and_launch(
         );
     }
     std::fs::rename(&part_path, &final_path)?;
-    on_progress(written, total.or(Some(written)));
+    on_progress(written, total.or(Some(written)), speed_bps);
 
     launch_windows_installer(&final_path, update.install_kind)?;
     Ok(true)

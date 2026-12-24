@@ -34,11 +34,16 @@ pub type Discovered = Arc<Mutex<HashMap<String, Vec<Device>>>>;
 pub struct Browser {
     pub discovered: Discovered,
     refresh: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl Browser {
     pub fn refresh(&self) {
         self.refresh.store(true, Ordering::Release);
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
     }
 }
 
@@ -91,6 +96,8 @@ pub fn browse() -> Browser {
     let shared = discovered.clone();
     let refresh = Arc::new(AtomicBool::new(false));
     let trigger = refresh.clone();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stop = shutdown.clone();
     thread::spawn(move || {
         let Ok(daemon) = ServiceDaemon::new() else {
             return;
@@ -100,7 +107,7 @@ pub fn browse() -> Browser {
             let _ = daemon.shutdown();
             return;
         };
-        loop {
+        while !stop.load(Ordering::Acquire) {
             match events.recv_timeout(Duration::from_millis(500)) {
                 Ok(ServiceEvent::ServiceResolved(info)) => {
                     let devices = resolved_devices(&info);
@@ -128,6 +135,7 @@ pub fn browse() -> Browser {
     Browser {
         discovered,
         refresh,
+        shutdown,
     }
 }
 

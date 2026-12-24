@@ -23,7 +23,11 @@ mod wayland;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use session::App;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tauri::{
     Manager, State, WebviewWindowBuilder, WindowEvent,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -147,6 +151,23 @@ fn set_auto_update(app: State<App>, enabled: bool) -> Reply<()> {
     reply(app.persist(|prefs| prefs.auto_update = enabled))
 }
 
+const DAILY_UPDATE_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn record_update_check(app: &App) {
+    let now = current_epoch_ms();
+    let _ = app.persist(|prefs| {
+        prefs.last_update_check_ms = now;
+        prefs.last_update_check_version = updater::APP_VERSION.to_string();
+    });
+}
+
 #[tauri::command]
 async fn check_updates(app: State<'_, App>) -> Reply<Option<updater::UpdateInfo>> {
     {
@@ -159,6 +180,9 @@ async fn check_updates(app: State<'_, App>) -> Reply<Option<updater::UpdateInfo>
         update.message = "Checking for updates…".into();
     }
     let result = updater::check_latest_release().await;
+    if result.is_ok() {
+        record_update_check(&app);
+    }
     let mut update = app.0.update.lock().unwrap();
     update.checking = false;
     match result {
@@ -195,17 +219,19 @@ async fn install_update(handle: tauri::AppHandle, app: State<'_, App>) -> Reply<
         update.downloading = true;
         update.downloaded_bytes = 0;
         update.total_bytes = (info.size > 0).then_some(info.size);
+        update.speed_bps = 0;
         update.error.clear();
         update.message = "Downloading update…".into();
         info
     };
     let state = app.inner().clone();
-    let result = updater::download_and_launch(&info, |downloaded, total| {
+    let result = updater::download_and_launch(&info, |downloaded, total, speed_bps| {
         let mut update = state.0.update.lock().unwrap();
         update.downloaded_bytes = downloaded;
         if total.is_some() {
             update.total_bytes = total;
         }
+        update.speed_bps = speed_bps;
     })
     .await;
     match result {
@@ -213,6 +239,7 @@ async fn install_update(handle: tauri::AppHandle, app: State<'_, App>) -> Reply<
             {
                 let mut update = app.0.update.lock().unwrap();
                 update.downloading = false;
+                update.speed_bps = 0;
                 update.message = if should_exit {
                     "Launching installer…".into()
                 } else {
@@ -232,6 +259,7 @@ async fn install_update(handle: tauri::AppHandle, app: State<'_, App>) -> Reply<
             let msg = format!("{err:#}");
             let mut update = app.0.update.lock().unwrap();
             update.downloading = false;
+            update.speed_bps = 0;
             update.error = msg.clone();
             update.message = msg.clone();
             Err(msg)
@@ -738,6 +766,14 @@ fn open_link(destination: String) -> Reply<()> {
     open::that(url).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn open_url(url: String) -> Reply<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only HTTP(S) URLs are supported".into());
+    }
+    open::that(url).map_err(|error| error.to_string())
+}
+
 fn show_main_window(handle: &tauri::AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.unminimize();
@@ -746,15 +782,193 @@ fn show_main_window(handle: &tauri::AppHandle) {
     }
 }
 
-fn quit_app(handle: &tauri::AppHandle) {
+#[cfg(target_os = "windows")]
+fn copy_utf16(dest: &mut [u16], text: &str) {
+    dest.fill(0);
+    let limit = dest.len().saturating_sub(1);
+    for (dst, unit) in dest[..limit].iter_mut().zip(text.encode_utf16()) {
+        *dst = unit;
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn find_tray_hwnd(
+    hwnd: windows::Win32::Foundation::HWND,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::core::BOOL {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == std::process::id() {
+        let mut class_buf = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, &mut class_buf) } as usize;
+        if len > 0 && String::from_utf16_lossy(&class_buf[..len]) == "tray_icon_app" {
+            let out = unsafe { &mut *(lparam.0 as *mut windows::Win32::Foundation::HWND) };
+            *out = hwnd;
+            return false.into();
+        }
+    }
+    true.into()
+}
+
+#[cfg(target_os = "windows")]
+fn send_windows_tray_notification(title: &str, body: &str) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::{
+            Shell::{NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW},
+            WindowsAndMessaging::EnumWindows,
+        },
+    };
+    let mut tray_hwnd = HWND::default();
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_tray_hwnd),
+            LPARAM(&mut tray_hwnd as *mut HWND as isize),
+        );
+    }
+    if tray_hwnd.0.is_null() {
+        return false;
+    }
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: tray_hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    copy_utf16(&mut nid.szInfoTitle, title);
+    copy_utf16(&mut nid.szInfo, body);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() }
+}
+
+fn notify_tray_once(state: &App) {
+    let already_shown = state.0.prefs.lock().unwrap().tray_notice_shown;
+    if already_shown {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if send_windows_tray_notification(
+            "VoxTether closed to tray",
+            "VoxTether is still running in the system tray. Open it from the tray icon or turn off Close to tray in Settings.",
+        ) {
+            let _ = state.persist(|prefs| prefs.tray_notice_shown = true);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = state.persist(|prefs| prefs.tray_notice_shown = true);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn descendant_app_pids(root_pid: u32) -> Vec<u32> {
+    use std::collections::{HashSet, VecDeque};
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(u32, u32, String)> = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+            entries.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+
+    let mut targets = Vec::new();
+    let mut visited = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([root_pid]);
+    while let Some(parent) = queue.pop_front() {
+        for (pid, ppid, name) in &entries {
+            if *ppid == parent
+                && visited.insert(*pid)
+                && matches!(name.as_str(), "msedgewebview2.exe" | "voxtether.exe")
+            {
+                targets.push(*pid);
+                queue.push_back(*pid);
+            }
+        }
+    }
+    targets
+}
+
+fn cleanup_app_subprocesses() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+        };
+        let root_pid = std::process::id();
+        for _ in 0..10 {
+            if descendant_app_pids(root_pid).is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for pid in descendant_app_pids(root_pid) {
+            if let Ok(handle) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
+                unsafe {
+                    let _ = TerminateProcess(handle, 0);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+}
+
+fn prepare_quit(handle: &tauri::AppHandle, destroy_windows: bool) {
+    static STOPPING: AtomicBool = AtomicBool::new(false);
+    let first = !STOPPING.swap(true, Ordering::AcqRel);
     let state = handle.state::<App>();
-    let _ = state.close_link(false);
-    if let Some(writer) = state.0.recording.lock().unwrap().take() {
-        let _ = writer.stop();
+    if first {
+        state.0.shutdown.store(true, Ordering::Release);
+        state.0.browser.shutdown();
+        let _ = state.close_link(false);
+        if let Some(writer) = state.0.recording.lock().unwrap().take() {
+            let _ = writer.stop();
+        }
+        while *state.0.saving.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(tray) = handle.remove_tray_by_id("main") {
+            let _ = tray.set_visible(false);
+        }
     }
-    while *state.0.saving.lock().unwrap() {
-        std::thread::sleep(Duration::from_millis(50));
+    if destroy_windows {
+        for (_, win) in handle.webview_windows() {
+            let _ = win.hide();
+            let _ = win.destroy();
+        }
     }
+}
+
+fn quit_app(handle: &tauri::AppHandle) {
+    prepare_quit(handle, true);
     handle.exit(0);
 }
 
@@ -822,6 +1036,7 @@ fn entry() -> Result<()> {
             refresh_outputs,
             audio_setup,
             open_link,
+            open_url,
             usb_accessory,
             set_autostart,
             record_start,
@@ -947,7 +1162,7 @@ fn entry() -> Result<()> {
                 .build(app)?;
             let tray_state = state.clone();
             std::thread::spawn(move || {
-                loop {
+                while !tray_state.0.shutdown.load(Ordering::Acquire) {
                     let stage = tray_state.0.status.lock().unwrap().stage;
                     let mode = tray_state.0.prefs.lock().unwrap().audio.mode;
                     let description = if tray_state.muted(mode) {
@@ -961,14 +1176,30 @@ fn entry() -> Result<()> {
             });
             shortcuts::start(state.clone());
             state.start_autoconnect();
-            if state.0.prefs.lock().unwrap().auto_update {
+            let (auto_update, last_check_ms, last_check_version) = {
+                let prefs = state.0.prefs.lock().unwrap();
+                (
+                    prefs.auto_update,
+                    prefs.last_update_check_ms,
+                    prefs.last_update_check_version.clone(),
+                )
+            };
+            let version_updated =
+                !last_check_version.is_empty() && last_check_version != updater::APP_VERSION;
+            let effective_last_ms = if version_updated { 0 } else { last_check_ms };
+            if auto_update
+                && current_epoch_ms().saturating_sub(effective_last_ms) >= DAILY_UPDATE_INTERVAL_MS
+            {
                 let update_state = state.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(3)).await;
-                    if let Ok(Some(info)) = updater::check_latest_release().await {
-                        let mut update = update_state.0.update.lock().unwrap();
-                        update.message = format!("Update available: v{}", info.version);
-                        update.available = Some(info);
+                    if let Ok(found) = updater::check_latest_release().await {
+                        record_update_check(&update_state);
+                        if let Some(info) = found {
+                            let mut update = update_state.0.update.lock().unwrap();
+                            update.message = format!("Update available: v{}", info.version);
+                            update.available = Some(info);
+                        }
                     }
                 });
             }
@@ -980,13 +1211,21 @@ fn entry() -> Result<()> {
                 if state.0.prefs.lock().unwrap().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                    notify_tray_once(&state);
                 } else {
-                    quit_app(window.app_handle());
+                    prepare_quit(window.app_handle(), false);
                 }
             }
         })
-        .run(tauri::generate_context!())?;
-    Ok(())
+        .build(tauri::generate_context!())?
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                prepare_quit(handle, true);
+                cleanup_app_subprocesses();
+            }
+        });
+    cleanup_app_subprocesses();
+    std::process::exit(0);
 }
 
 fn verify_receiver(args: &[String]) -> Result<()> {

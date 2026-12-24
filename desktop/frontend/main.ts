@@ -10,7 +10,7 @@ type Endpoint = { name: string; id: string; };
 type Take = { id: string; name: string; created: number; size: number; format: Format; frames: number; container: string;
   processed: boolean; markers: { frame: number; label: string }[]; };
 type UpdateInfo = { version: string; notes: string; asset_name: string; download_url: string; size: number; html_url: string; install_kind: string; };
-type UpdateState = { checking: boolean; downloading: boolean; downloaded_bytes: number; total_bytes: number | null; available: UpdateInfo | null; message: string; error: string; };
+type UpdateState = { checking: boolean; downloading: boolean; downloaded_bytes: number; total_bytes: number | null; speed_bps: number; available: UpdateInfo | null; message: string; error: string; };
 type Snapshot = { app_version: string; devices: Device[]; peers: Device[]; endpoints: Endpoint[]; selected_output: string | null; capture_name: string;
   status: { stage: string; name: string; usb: boolean; address: string; format: Format | null; input: number; output: number;
     muted: boolean; manual_mute: boolean; problem: string; dsp_ms: number; denoiser: string; compute_ms: number; jitter_ms: number; rtt_ms: number | null;
@@ -85,8 +85,10 @@ let wasSaving = false;
 let showSavedTake = false;
 let markerTimer = 0;
 let holdingMute = false;
+let revealedApp = false;
 let warnedMismatchSession = "";
 let promptedUpdateVersion = "";
+let renderedNotesKey = "";
 const deviceButtonMap = new WeakMap<HTMLElement, { device: Device; kind: "ready" | "new" | "offline" }>();
 
 function fitMiddleEllipsis(el: HTMLElement, fullText: string) {
@@ -264,19 +266,26 @@ function renderDevices(state: Snapshot) {
   peers.replaceChildren();
   for (const peer of state.peers) {
     const row = document.createElement("div");
-    row.className = "setting-row";
-    const labelWrap = document.createElement("div");
-    labelWrap.className = "setting-label";
-    const label = document.createElement("p");
-    label.textContent = `${peer.name} · ${peer.usb ? "USB" : "Wi-Fi"}`;
-    labelWrap.append(svgIcon(peer.usb ? "usb" : "phone"), label);
+    row.className = "setting-item static-row";
+    const icon = svgIcon(peer.usb ? "usb" : "phone");
+    icon.setAttribute("class", "icon setting-icon");
+    const copy = document.createElement("span");
+    copy.className = "setting-copy";
+    const title = document.createElement("span");
+    title.className = "setting-title";
+    title.textContent = peer.name.replace(/^VoxTether\s*·\s*/i, "") || peer.name;
+    const sub = document.createElement("small");
+    sub.className = "setting-sub";
+    const ip = peer.address.split(":")[0];
+    sub.textContent = peer.usb ? "USB" : (ip && ip !== "0.0.0.0" ? `Wi-Fi · ${ip}` : "Wi-Fi");
+    copy.append(title, sub);
     const forgetButton = button("unlink", "Forget", () => void run(async () => {
       if (await dialog("Forget this phone?", "You can pair it again from the phone.", "Forget", undefined, "unlink") !== null) {
         await call("forget", { address: peer.address, usb: peer.usb, peer_id: peer.peer_id });
       }
     })).element;
-    forgetButton.classList.add("warning");
-    row.append(labelWrap, forgetButton);
+    forgetButton.classList.add("compact", "warning");
+    row.append(icon, copy, forgetButton);
     peers.append(row);
   }
 }
@@ -375,10 +384,10 @@ function render(state: Snapshot) {
   }
   const selectedLabel = selector.selectedOptions[0]?.textContent || "Automatic";
   write("output-summary", !state.endpoints.length
-    ? "Virtual microphone · Setup required"
+    ? "Setup required"
     : state.output_device.problem
-      ? "Virtual microphone · Attention needed"
-      : `Output · ${selectedLabel} (${state.capture_name})`);
+      ? "Attention needed"
+      : selectedLabel);
   write("output-help", state.output_device.problem || (state.endpoints.length
     ? `In your call or recording app, choose ${state.capture_name}. ${state.output_device.format}`.trim()
     : "Set up a virtual microphone to use your phone in other apps."));
@@ -413,7 +422,7 @@ function render(state: Snapshot) {
   write("record-problem", state.recording_problem);
   write("processing", streaming ? [status.denoiser, status.dsp_ms + " ms delay",
     status.compute_ms.toFixed(2) + " ms processing per block"].filter(Boolean).join(" · ") : "");
-  write("shortcut-status", state.shortcut_problem);
+  if (!hotkeyInputError) write("shortcut-status", state.shortcut_problem);
   write("app-version", `v${state.app_version}`);
   renderUpdateState(state);
   if (status.stage === "Idle" || status.stage === "Searching") {
@@ -448,6 +457,336 @@ function render(state: Snapshot) {
   }
 }
 
+function appendInlineMarkdown(parent: HTMLElement, text: string) {
+  const isWord = (c: string) => /[\p{L}\p{N}]/u.test(c);
+  const len = text.length;
+  let i = 0;
+  let plain = "";
+  const flushPlain = () => {
+    if (plain) {
+      parent.append(document.createTextNode(plain));
+      plain = "";
+    }
+  };
+  while (i < len) {
+    if (text.startsWith("**", i) || text.startsWith("__", i)) {
+      const delim = text.slice(i, i + 2);
+      const end = text.indexOf(delim, i + 2);
+      if (end > i + 2) {
+        flushPlain();
+        const strong = document.createElement("strong");
+        appendInlineMarkdown(strong, text.slice(i + 2, end));
+        parent.append(strong);
+        i = end + 2;
+        continue;
+      }
+      plain += delim;
+      i += 2;
+    } else if (text.startsWith("~~", i)) {
+      const end = text.indexOf("~~", i + 2);
+      if (end > i + 2) {
+        flushPlain();
+        const del = document.createElement("del");
+        appendInlineMarkdown(del, text.slice(i + 2, end));
+        parent.append(del);
+        i = end + 2;
+        continue;
+      }
+      plain += "~~";
+      i += 2;
+    } else if (text[i] === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flushPlain();
+        const code = document.createElement("code");
+        code.className = "md-code";
+        code.textContent = text.slice(i + 1, end);
+        parent.append(code);
+        i = end + 1;
+        continue;
+      }
+      plain += "`";
+      i += 1;
+    } else if (text[i] === "[") {
+      const labelEnd = text.indexOf("]", i + 1);
+      if (labelEnd > i + 1 && labelEnd + 1 < len && text[labelEnd + 1] === "(") {
+        const urlEnd = text.indexOf(")", labelEnd + 2);
+        if (urlEnd > labelEnd + 2) {
+          const label = text.slice(i + 1, labelEnd);
+          const url = text.slice(labelEnd + 2, urlEnd).trim();
+          flushPlain();
+          if (url.startsWith("https://") || url.startsWith("http://")) {
+            const link = document.createElement("a");
+            link.className = "md-link";
+            link.href = url;
+            appendInlineMarkdown(link, label);
+            link.addEventListener("click", (event) => {
+              event.preventDefault();
+              void run(() => call("open_url", { url }));
+            });
+            parent.append(link);
+          } else {
+            parent.append(document.createTextNode(label));
+          }
+          i = urlEnd + 1;
+          continue;
+        }
+      }
+      plain += "[";
+      i += 1;
+    } else if (text[i] === "*" && !text.startsWith("*", i + 1)) {
+      const end = text.indexOf("*", i + 1);
+      if (end > i + 1) {
+        flushPlain();
+        const em = document.createElement("em");
+        appendInlineMarkdown(em, text.slice(i + 1, end));
+        parent.append(em);
+        i = end + 1;
+        continue;
+      }
+      plain += "*";
+      i += 1;
+    } else if (text[i] === "_" && (i === 0 || !isWord(text[i - 1])) && !text.startsWith("_", i + 1)) {
+      const end = text.indexOf("_", i + 1);
+      if (end > i + 1 && (end + 1 >= len || !isWord(text[end + 1]))) {
+        flushPlain();
+        const em = document.createElement("em");
+        appendInlineMarkdown(em, text.slice(i + 1, end));
+        parent.append(em);
+        i = end + 1;
+        continue;
+      }
+      plain += "_";
+      i += 1;
+    } else {
+      plain += text[i];
+      i += 1;
+    }
+  }
+  flushPlain();
+}
+
+function renderMarkdown(container: HTMLElement, raw: string) {
+  container.replaceChildren();
+  const lines = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let paragraph: string[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+  let listEl: HTMLUListElement | HTMLOListElement | null = null;
+  let listKind: "ul" | "ol" | null = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const p = document.createElement("p");
+    appendInlineMarkdown(p, paragraph.join(" "));
+    container.append(p);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (listEl) {
+      container.append(listEl);
+      listEl = null;
+      listKind = null;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```")) {
+      flushParagraph();
+      flushList();
+      if (inCode) {
+        const pre = document.createElement("pre");
+        pre.className = "md-pre";
+        const code = document.createElement("code");
+        code.textContent = codeLines.join("\n");
+        pre.append(code);
+        container.append(pre);
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      flushList();
+      const hr = document.createElement("hr");
+      hr.className = "md-hr";
+      container.append(hr);
+      continue;
+    }
+    const headingMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const level = headingMatch[1].length;
+      const heading = document.createElement(level <= 2 ? "h3" : "h4");
+      appendInlineMarkdown(heading, headingMatch[2].trim());
+      container.append(heading);
+      continue;
+    }
+    const bulletMatch = /^\s*[-*+]\s+(.*)$/.exec(line);
+    if (bulletMatch) {
+      flushParagraph();
+      if (listKind !== "ul" || !listEl) {
+        flushList();
+        listEl = document.createElement("ul");
+        listKind = "ul";
+      }
+      const li = document.createElement("li");
+      appendInlineMarkdown(li, bulletMatch[1].trim());
+      listEl.append(li);
+      continue;
+    }
+    const orderedMatch = /^\s*\d+\.\s+(.*)$/.exec(line);
+    if (orderedMatch) {
+      flushParagraph();
+      if (listKind !== "ol" || !listEl) {
+        flushList();
+        listEl = document.createElement("ol");
+        listKind = "ol";
+      }
+      const li = document.createElement("li");
+      appendInlineMarkdown(li, orderedMatch[1].trim());
+      listEl.append(li);
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flushParagraph();
+      flushList();
+      const quote = document.createElement("blockquote");
+      appendInlineMarkdown(quote, trimmed.slice(1).trim());
+      container.append(quote);
+      continue;
+    }
+    flushList();
+    paragraph.push(trimmed);
+  }
+  if (inCode && codeLines.length) {
+    const pre = document.createElement("pre");
+    pre.className = "md-pre";
+    const code = document.createElement("code");
+    code.textContent = codeLines.join("\n");
+    pre.append(code);
+    container.append(pre);
+  }
+  flushParagraph();
+  flushList();
+}
+
+function setUpdateModalContent(currentVersion: string, upd: UpdateState) {
+  const heroIcon = get("update-hero-icon");
+  const checkingBox = get("update-checking");
+  const statusCopy = get("update-status-copy");
+  const versionRow = get("update-version-row");
+  const sizeCopy = get("update-size");
+  const notes = get("update-notes");
+  const progressWrap = get("update-progress-wrap");
+  const progress = get<HTMLProgressElement>("update-progress");
+  const laterBtn = get<HTMLButtonElement>("update-later");
+  const installBtn = get<HTMLButtonElement>("update-install");
+  const info = upd.available;
+
+  heroIcon.dataset.error = String(!upd.checking && !info && Boolean(upd.error));
+  if (upd.checking) {
+    heroIcon.querySelector("use")?.setAttribute("href", "#export-icon");
+    write("update-dialog-title", "Checking for updates");
+    checkingBox.hidden = false;
+    statusCopy.hidden = true;
+    versionRow.hidden = true;
+    sizeCopy.hidden = true;
+    notes.hidden = true;
+    progressWrap.hidden = true;
+    write("update-error", "");
+    buttonState("update-later", "close", "Close");
+    laterBtn.disabled = false;
+    installBtn.hidden = true;
+    return;
+  }
+
+  checkingBox.hidden = true;
+  if (!info) {
+    const failed = Boolean(upd.error);
+    heroIcon.querySelector("use")?.setAttribute("href", failed ? "#alert-circle-icon" : "#check-icon");
+    write("update-dialog-title", failed ? "Update check failed" : "Up to date");
+    statusCopy.hidden = failed;
+    if (!failed) {
+      write("update-status-copy", `You’re running the latest version of VoxTether (v${currentVersion}).`);
+    }
+    versionRow.hidden = true;
+    sizeCopy.hidden = true;
+    notes.hidden = true;
+    progressWrap.hidden = true;
+    write("update-error", failed ? upd.error : "");
+    buttonState("update-later", "close", "Close");
+    laterBtn.disabled = false;
+    installBtn.hidden = !failed;
+    if (failed) {
+      buttonState("update-install", "refresh", "Retry");
+      installBtn.disabled = false;
+    }
+    return;
+  }
+
+  heroIcon.querySelector("use")?.setAttribute("href", "#export-icon");
+  write("update-dialog-title", "Update available");
+  statusCopy.hidden = true;
+  versionRow.hidden = false;
+  write("update-ver-current", `v${currentVersion}`);
+  write("update-ver-new", `v${info.version}`);
+  sizeCopy.hidden = info.size <= 0;
+  if (info.size > 0) write("update-size", `Download size: ${size(info.size)}`);
+
+  const trimmedNotes = info.notes.trim();
+  notes.hidden = !trimmedNotes;
+  if (trimmedNotes) {
+    if (renderedNotesKey !== trimmedNotes) {
+      renderedNotesKey = trimmedNotes;
+      renderMarkdown(notes, trimmedNotes);
+    }
+  } else if (renderedNotesKey) {
+    renderedNotesKey = "";
+    notes.replaceChildren();
+  }
+
+  progressWrap.hidden = !upd.downloading;
+  if (upd.downloading) {
+    if (upd.total_bytes && upd.total_bytes > 0) {
+      progress.value = Math.min(1, upd.downloaded_bytes / upd.total_bytes);
+      write("update-progress-bytes", `${size(upd.downloaded_bytes)} / ${size(upd.total_bytes)}`);
+    } else {
+      progress.removeAttribute("value");
+      write("update-progress-bytes", size(upd.downloaded_bytes));
+    }
+    write("update-progress-speed", upd.speed_bps > 0 ? `${size(upd.speed_bps)}/s` : "");
+  }
+  write("update-error", upd.error);
+  buttonState("update-later", "close", "Later");
+  laterBtn.disabled = upd.downloading;
+  installBtn.hidden = false;
+  installBtn.disabled = upd.downloading;
+  buttonState(
+    "update-install",
+    "export",
+    upd.downloading
+      ? "Downloading…"
+      : info.install_kind === "browser_fallback"
+        ? "Open page"
+        : "Update",
+  );
+}
+
 function renderUpdateState(state: Snapshot) {
   const upd = state.update;
   const badgeText = upd.downloading
@@ -456,57 +795,37 @@ function renderUpdateState(state: Snapshot) {
       ? "Checking…"
       : upd.available
         ? `v${upd.available.version} available`
-        : upd.message;
+        : (upd.message || "Check GitHub releases");
   write("update-badge", badgeText);
 
   const updateModal = get<HTMLDialogElement>("update-dialog");
   if (upd.available && promptedUpdateVersion !== upd.available.version && !updateModal.open && !get<HTMLDialogElement>("version-dialog").open) {
     promptedUpdateVersion = upd.available.version;
-    openUpdateDialog(state.app_version, upd.available);
-  }
-  if (updateModal.open) {
-    const progress = get<HTMLProgressElement>("update-progress");
-    const progressText = get("update-progress-text");
-    const installBtn = get<HTMLButtonElement>("update-install");
-    const laterBtn = get<HTMLButtonElement>("update-later");
-    progress.hidden = !upd.downloading;
-    progressText.hidden = !upd.downloading;
-    installBtn.disabled = upd.downloading;
-    laterBtn.disabled = upd.downloading;
-    if (upd.downloading) {
-      if (upd.total_bytes && upd.total_bytes > 0) {
-        progress.value = Math.min(1, upd.downloaded_bytes / upd.total_bytes);
-        write("update-progress-text", `${size(upd.downloaded_bytes)} of ${size(upd.total_bytes)}`);
-      } else {
-        progress.removeAttribute("value");
-        write("update-progress-text", `${size(upd.downloaded_bytes)} downloaded`);
-      }
-    }
-    write("update-error", upd.error);
+    setUpdateModalContent(state.app_version, upd);
+    updateModal.showModal();
+  } else if (updateModal.open) {
+    setUpdateModalContent(state.app_version, upd);
   }
 }
 
-function openUpdateDialog(currentVersion: string, info: UpdateInfo) {
-  write("update-dialog-copy", `VoxTether v${info.version} is available (current v${currentVersion}).`);
-  const notes = get("update-notes");
-  notes.hidden = !info.notes;
-  if (info.notes) notes.textContent = info.notes.slice(0, 500);
-  write("update-error", "");
-  get<HTMLProgressElement>("update-progress").hidden = true;
-  get("update-progress-text").hidden = true;
-  buttonState("update-install", "export", info.install_kind === "browser_fallback" ? "Open release page" : "Download & install");
-  get<HTMLButtonElement>("update-install").disabled = false;
-  get<HTMLButtonElement>("update-later").disabled = false;
-  get<HTMLDialogElement>("update-dialog").showModal();
+function revealApp() {
+  if (revealedApp) return;
+  revealedApp = true;
+  requestAnimationFrame(() => { document.body.dataset.ready = "true"; });
 }
+
 function level(value: number) { return Math.sqrt(Math.min(1, Math.max(0, value))); }
 
 async function refresh() {
   try {
     audioDefaults ??= await call<AudioSettings>("audio_defaults");
     render(await call<Snapshot>("snapshot"));
+    revealApp();
   }
-  catch (problem) { error(problem); }
+  catch (problem) {
+    revealApp();
+    error(problem);
+  }
   finally { window.setTimeout(refresh, 250); }
 }
 
@@ -867,15 +1186,66 @@ get("version-dialog").addEventListener("close", () => {
     void run(() => call("set_suppress_version_warning", { suppressed: true }));
   }
 });
-get("check-updates").onclick = () => void run(async () => {
-  write("update-badge", "Checking…");
-  const info = await call<UpdateInfo | null>("check_updates");
-  if (info && cache) {
-    promptedUpdateVersion = info.version;
-    openUpdateDialog(cache.app_version, info);
+function runManualUpdateCheck() {
+  const modal = get<HTMLDialogElement>("update-dialog");
+  const ver = cache?.app_version ?? "";
+  if (cache?.update.downloading) {
+    setUpdateModalContent(ver, cache.update);
+    if (!modal.open) modal.showModal();
+    return;
   }
+  write("update-badge", "Checking…");
+  setUpdateModalContent(ver, {
+    checking: true,
+    downloading: false,
+    downloaded_bytes: 0,
+    total_bytes: null,
+    speed_bps: 0,
+    available: null,
+    message: "Checking for updates…",
+    error: "",
+  });
+  if (!modal.open) modal.showModal();
+  void (async () => {
+    try {
+      const info = await call<UpdateInfo | null>("check_updates");
+      if (info) promptedUpdateVersion = info.version;
+      setUpdateModalContent(cache?.app_version ?? ver, {
+        checking: false,
+        downloading: false,
+        downloaded_bytes: 0,
+        total_bytes: null,
+        speed_bps: 0,
+        available: info,
+        message: info ? `Update available: v${info.version}` : "",
+        error: "",
+      });
+    } catch (problem) {
+      const msg = String(problem);
+      write("update-badge", msg);
+      setUpdateModalContent(cache?.app_version ?? ver, {
+        checking: false,
+        downloading: false,
+        downloaded_bytes: 0,
+        total_bytes: null,
+        speed_bps: 0,
+        available: null,
+        message: msg,
+        error: msg,
+      });
+    }
+  })();
+}
+get("check-updates").onclick = runManualUpdateCheck;
+get("update-dialog").addEventListener("cancel", (event) => {
+  if (cache?.update.downloading) event.preventDefault();
 });
 get("update-install").onclick = () => {
+  if (cache && !cache.update.available && !cache.update.checking && cache.update.error) {
+    runManualUpdateCheck();
+    return;
+  }
+  if (cache?.update.downloading) return;
   void call("install_update")
     .then(() => {
       if (cache?.update.available?.install_kind === "browser_fallback") {
@@ -886,17 +1256,29 @@ get("update-install").onclick = () => {
       write("update-error", String(problem));
     });
 };
+let savedTimer = 0;
+let hotkeyInputError = "";
 for (const key of ["mute", "talk", "marker"]) {
   const select = get<HTMLSelectElement>(`key-${key}`);
   for (let i = 1; i <= 12; i++) select.add(new Option(`F${i}`, `F${i}`));
+  select.onchange = () => {
+    const keys = { mute: value("key-mute"), talk: value("key-talk"), marker: value("key-marker") };
+    if (new Set([keys.mute, keys.talk, keys.marker]).size < 3) {
+      hotkeyInputError = "Choose three different function keys";
+      write("shortcut-status", hotkeyInputError);
+      get("shortcut-saved").hidden = true;
+      return;
+    }
+    hotkeyInputError = "";
+    write("shortcut-status", cache?.shortcut_problem ?? "");
+    void run(async () => {
+      await call("set_hotkeys", { keys });
+      window.clearTimeout(savedTimer);
+      get("shortcut-saved").hidden = false;
+      savedTimer = window.setTimeout(() => { get("shortcut-saved").hidden = true; }, 1600);
+    });
+  };
 }
-let savedTimer = 0;
-get("save-hotkeys").onclick = () => void run(async () => {
-  await call("set_hotkeys", { keys: { mute: value("key-mute"), talk: value("key-talk"), marker: value("key-marker") } });
-  window.clearTimeout(savedTimer);
-  buttonState("save-hotkeys", "check", "Saved");
-  savedTimer = window.setTimeout(() => buttonState("save-hotkeys", "save", "Save shortcuts"), 1600);
-});
 get("autostart").onchange = () => void run(() => call("set_autostart", { enabled: checked("autostart") }));
 get("refresh-library").onclick = () => void run(() => loadLibrary(activeTake?.id));
 get("rename-take").onclick = () => void run(async () => {
@@ -1043,7 +1425,7 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 document.addEventListener("pointerdown", (event) => {
   if (reducedMotion.matches || event.button !== 0 || (event.target as Element)?.closest("#page-effects")) return;
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
-    "button:not(:disabled), summary, label.toggle, .preferences label",
+    "button:not(:disabled), summary, label.toggle, .settings label.setting-item:has(input[type=checkbox])",
   );
   if (!target) return;
   const rect = target.getBoundingClientRect();
@@ -1063,10 +1445,36 @@ document.addEventListener("pointerdown", (event) => {
   wave.addEventListener("animationend", () => wave.remove(), { once: true });
   window.setTimeout(() => wave.remove(), 600);
 });
+const waveBins = 48;
+const targetWaveLevels = new Float32Array(waveBins);
+const displayWaveLevels = new Float32Array(waveBins);
 let sampling = false;
+let waveRaf = 0;
+let lastWaveFrame = 0;
+
+function stopWaveform() {
+  sampling = false;
+  if (waveRaf) {
+    cancelAnimationFrame(waveRaf);
+    waveRaf = 0;
+  }
+  lastWaveFrame = 0;
+  targetWaveLevels.fill(0);
+  displayWaveLevels.fill(0);
+}
+
 function updateWaveform(streaming: boolean) {
   waveCanvas.hidden = !streaming || reducedMotion.matches;
-  if (!sampling && !waveCanvas.hidden && activePage === "connection" && !document.hidden) void sampleWaveform();
+  const active = !waveCanvas.hidden && activePage === "connection" && !document.hidden;
+  if (!active) {
+    if (waveRaf || sampling) stopWaveform();
+    return;
+  }
+  if (!sampling) void sampleWaveform();
+  if (!waveRaf) {
+    lastWaveFrame = 0;
+    waveRaf = requestAnimationFrame(animateWaveform);
+  }
 }
 
 async function sampleWaveform() {
@@ -1074,14 +1482,35 @@ async function sampleWaveform() {
   sampling = true;
   try {
     const peaks = await call<number[]>("live_waveform");
-    drawLive(peaks, value("visualization"));
-    window.setTimeout(sampleWaveform, 29);
+    const count = Math.min(waveBins, peaks.length);
+    for (let i = 0; i < count; i++) {
+      targetWaveLevels[i] = Math.min(1, Math.max(0, (60 + 20 * Math.log10(Math.max(0.001, peaks[i]))) / 60));
+    }
+    window.setTimeout(sampleWaveform, 24);
   } catch (problem) { sampling = false; error(problem); }
 }
 
-function drawLive(peaks: number[], style: string) {
+function animateWaveform(now: number) {
+  if (waveCanvas.hidden || activePage !== "connection" || document.hidden) {
+    stopWaveform();
+    return;
+  }
+  const dt = lastWaveFrame > 0 ? Math.min(0.05, Math.max(0.001, (now - lastWaveFrame) / 1000)) : 1 / 60;
+  lastWaveFrame = now;
+  for (let i = 0; i < waveBins; i++) {
+    const target = targetWaveLevels[i];
+    const current = displayWaveLevels[i];
+    const rate = target > current ? 28.0 : 12.0;
+    const alpha = 1 - Math.exp(-dt * rate);
+    displayWaveLevels[i] = current + (target - current) * alpha;
+  }
+  drawLiveLevels(displayWaveLevels, value("visualization"));
+  waveRaf = requestAnimationFrame(animateWaveform);
+}
+
+function drawLiveLevels(levels: Float32Array, style: string) {
   const ctx = waveCanvas.getContext("2d");
-  if (!ctx || !waveCanvas.clientWidth || !peaks.length) return;
+  if (!ctx || !waveCanvas.clientWidth || !levels.length) return;
   const width = Math.round(waveCanvas.clientWidth * devicePixelRatio);
   const height = Math.round(waveCanvas.clientHeight * devicePixelRatio);
   if (waveCanvas.width !== width || waveCanvas.height !== height) {
@@ -1089,7 +1518,7 @@ function drawLive(peaks: number[], style: string) {
     waveCanvas.height = height;
   }
   ctx.clearRect(0, 0, width, height);
-  const mid = height / 2, step = width / peaks.length;
+  const mid = height / 2, step = width / levels.length;
   const swatch = themePalette();
   if (!liveGradient || liveGradient.ctx !== ctx || liveGradient.width !== width || liveGradient.generation !== swatch.generation) {
     const tint = ctx.createLinearGradient(0, 0, width, 0);
@@ -1102,9 +1531,8 @@ function drawLive(peaks: number[], style: string) {
   ctx.lineCap = "round";
   ctx.globalAlpha = 1;
   // Same dB scale and smoothstep edge envelope as Android's LiveWaveform.
-  const heights = peaks.map((peak, i) => {
-    const t = Math.min(1, Math.min(i, peaks.length - 1 - i) / 9);
-    const level = Math.min(1, (60 + 20 * Math.log10(Math.max(.001, peak))) / 60);
+  const heights = Array.from(levels, (level, i) => {
+    const t = Math.min(1, Math.min(i, levels.length - 1 - i) / 9);
     return level * mid * .88 * t * t * (3 - 2 * t);
   });
   if (style === "Ribbon") {
@@ -1145,8 +1573,10 @@ function drawLive(peaks: number[], style: string) {
     return;
   }
   if (style === "Pulse") {
-    const tail = peaks.slice(-12);
-    const energy = tail.reduce((acc, p) => acc + Math.min(1, (60 + 20 * Math.log10(Math.max(.001, p))) / 60), 0) / tail.length;
+    let energySum = 0;
+    const tailCount = Math.min(12, levels.length);
+    for (let i = levels.length - tailCount; i < levels.length; i++) energySum += levels[i];
+    const energy = energySum / Math.max(1, tailCount);
     const cx = width / 2, cy = mid;
     const maxR = Math.min(width, height) * 0.44;
     const coreR = Math.max(4 * devicePixelRatio, maxR * (0.14 + 0.24 * energy));
@@ -1166,16 +1596,16 @@ function drawLive(peaks: number[], style: string) {
     const spokeBase = coreR + 3 * devicePixelRatio;
     const spokeRoom = Math.max(2 * devicePixelRatio, maxR - spokeBase);
     ctx.lineWidth = Math.max(1.5 * devicePixelRatio, step * 0.18);
-    peaks.forEach((p, i) => {
-      const level = Math.min(1, (60 + 20 * Math.log10(Math.max(.001, p))) / 60);
-      const angle = (i / peaks.length) * Math.PI * 2 - Math.PI / 2;
+    for (let i = 0; i < levels.length; i++) {
+      const level = levels[i];
+      const angle = (i / levels.length) * Math.PI * 2 - Math.PI / 2;
       const rEnd = spokeBase + spokeRoom * (0.15 + 0.85 * level);
       ctx.globalAlpha = 0.35 + 0.65 * level;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(angle) * spokeBase, cy + Math.sin(angle) * spokeBase);
       ctx.lineTo(cx + Math.cos(angle) * rEnd, cy + Math.sin(angle) * rEnd);
       ctx.stroke();
-    });
+    }
     return;
   }
   if (style === "Equalizer") {
@@ -1299,5 +1729,9 @@ async function pollPairing() {
   void syncMaximized();
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (cache) updateWaveform(cache.status.stage === "Streaming");
+});
+window.setTimeout(revealApp, 600);
 void refresh();
 void pollPairing();

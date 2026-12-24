@@ -64,10 +64,14 @@ pub fn start(app: App) {
             *issue().lock().unwrap() = message;
             return;
         }
-        while let Err(error) = poll(&app) {
-            *app.0.ptt_held.lock().unwrap() = false;
-            *issue().lock().unwrap() = error.to_string();
-            thread::sleep(Duration::from_secs(3));
+        while !app.0.shutdown.load(std::sync::atomic::Ordering::Acquire) {
+            if let Err(error) = poll(&app) {
+                *app.0.ptt_held.lock().unwrap() = false;
+                *issue().lock().unwrap() = error.to_string();
+                thread::sleep(Duration::from_secs(3));
+            } else {
+                break;
+            }
         }
     });
 }
@@ -88,7 +92,7 @@ fn poll(app: &App) -> Result<()> {
     issue().lock().unwrap().clear();
     let mut old = [false; 3];
     let mut previous = Hotkeys::default();
-    loop {
+    while !app.0.shutdown.load(std::sync::atomic::Ordering::Acquire) {
         let prefs = app.0.prefs.lock().unwrap();
         let keys = prefs.hotkeys.clone();
         let enabled = matches!(prefs.audio.mode, Mode::PushToTalk | Mode::PushToMute);
@@ -111,6 +115,7 @@ fn poll(app: &App) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(12));
     }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

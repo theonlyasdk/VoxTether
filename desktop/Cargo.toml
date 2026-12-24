@@ -1,6 +1,6 @@
 [package]
 name = "voxtether"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -44,9 +44,10 @@ winreg = "0.56"
 windows = { version = "0.62", features = [
     "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_KernelStreaming",
     "Win32_Devices_FunctionDiscovery", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"
+    "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"
 ] }
 
 [target.'cfg(unix)'.dependencies]

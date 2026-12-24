@@ -194,6 +194,8 @@
   <path d="M12 16v-4" />
   <path d="M12 8h.01" /></symbol>
     <symbol id="heart-icon" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" /></symbol>
+    <symbol id="arrow-right-icon" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+    <symbol id="alert-circle-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
     <symbol id="timer-icon" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2" />
   <line x1="12" x2="15" y1="14" y2="11" />
   <circle cx="12" cy="14" r="8" /></symbol>
@@ -411,13 +413,21 @@
     </section>
     <section id="page-settings" class="settings stack" aria-label="Settings" hidden>
       <h1>Settings</h1>
-      <section class="card stack">
-        <h2><svg class="icon" aria-hidden="true"><use href="#mic-icon"/></svg> Microphone output</h2>
-        <div class="form" id="audio-controls">
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#radio-icon"/></svg><span>Mode</span></span><select id="mode"><option value="live">Always live</option><option value="toggle">Mute toggle</option><option value="push_to_talk">Push-to-talk</option><option value="push_to_mute">Push-to-mute</option></select></label>
-          <details id="output-details">
-            <summary id="output-summary">Output device</summary>
-            <div class="stack output-body">
+      <section class="settings-section">
+        <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#mic-icon"/></svg><span>Audio &amp; output</span></h2>
+        <div class="settings-group" id="audio-controls">
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#radio-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Mode</span><small class="setting-sub">Microphone activation behavior</small></span>
+            <select id="mode"><option value="live">Always live</option><option value="toggle">Mute toggle</option><option value="push_to_talk">Push-to-talk</option><option value="push_to_mute">Push-to-mute</option></select>
+          </label>
+          <details id="output-details" class="setting-details">
+            <summary class="setting-item">
+              <svg class="icon setting-icon" aria-hidden="true"><use href="#capture-icon"/></svg>
+              <span class="setting-copy"><span class="setting-title">Virtual microphone</span><small id="output-summary" class="setting-sub">Automatic</small></span>
+              <svg class="icon setting-chevron" aria-hidden="true"><use href="#chevron-icon"/></svg>
+            </summary>
+            <div class="details-body stack">
               <div class="row split">
                 <label class="grow"><select aria-label="Output" id="outputs"><option value="">Automatic</option></select></label>
                 <button id="refresh-outputs" type="button" class="compact"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>Refresh</button>
@@ -427,59 +437,131 @@
               <button id="driver-button" type="button"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg>Set up virtual microphone</button>
             </div>
           </details>
-        </div>
-      </section>
-      <section class="card stack">
-        <div class="actions">
-          <button id="open-effects"><svg class="icon" aria-hidden="true"><use href="#effects-icon"/></svg>Equalizer, noise reduction &amp; effects<svg class="icon external-indicator" aria-hidden="true"><use href="#chevron-icon"/></svg></button>
-        </div>
-        <div id="gpu-option" hidden>
-          <details>
-            <summary>Use an NVIDIA RTX GPU</summary>
-            <p>Turn off VoxTether noise cancellation. In NVIDIA Broadcast, choose CABLE Output as the microphone and turn on Noise Removal. Select Microphone (NVIDIA Broadcast) in your calling app.</p>
-            <p>Broadcast runs separately. Its effects won’t appear in VoxTether recordings.</p>
-            <button id="broadcast" class="compact"><svg class="icon" aria-hidden="true"><use href="#external-link-icon"/></svg>Get NVIDIA Broadcast</button>
+          <button id="open-effects" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#effects-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Equalizer &amp; effects</span><small class="setting-sub">Noise reduction, tone &amp; routing</small></span>
+            <svg class="icon setting-trailing setting-chevron-right" aria-hidden="true"><use href="#chevron-icon"/></svg>
+          </button>
+          <details id="gpu-option" class="setting-details" hidden>
+            <summary class="setting-item">
+              <svg class="icon setting-icon" aria-hidden="true"><use href="#sparkles-icon"/></svg>
+              <span class="setting-copy"><span class="setting-title">NVIDIA Broadcast</span><small class="setting-sub">Use an RTX GPU for noise removal</small></span>
+              <svg class="icon setting-chevron" aria-hidden="true"><use href="#chevron-icon"/></svg>
+            </summary>
+            <div class="details-body stack">
+              <p class="muted">Turn off VoxTether noise cancellation. In NVIDIA Broadcast, choose CABLE Output as the microphone and turn on Noise Removal, then select Microphone (NVIDIA Broadcast) in your calling app.</p>
+              <p class="muted">Broadcast runs separately; its effects won’t appear in VoxTether recordings.</p>
+              <button id="broadcast" type="button" class="compact"><svg class="icon" aria-hidden="true"><use href="#external-link-icon"/></svg>Get NVIDIA Broadcast</button>
+            </div>
           </details>
         </div>
       </section>
-      <section class="card stack">
-        <div class="row split"><h2><svg class="icon" aria-hidden="true"><use href="#keyboard-icon"/></svg> Global shortcuts</h2>
-          <button id="save-hotkeys"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg><span>Save shortcuts</span></button>
+      <section class="settings-section">
+        <div class="settings-heading-row">
+          <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#keyboard-icon"/></svg><span>Global shortcuts</span></h2>
+          <span id="shortcut-saved" class="setting-saved-hint" hidden>Saved</span>
         </div>
-        <div class="form">
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#muted-icon"/></svg><span>Global mute</span></span><select id="key-mute"></select></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#mic-icon"/></svg><span>Push-to-talk / mute</span></span><select id="key-talk"></select></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#marker-icon"/></svg><span>Add marker</span></span><select id="key-marker"></select></label>
-          <p id="shortcut-status" class="detail"></p>
+        <div class="settings-group">
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#muted-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Global mute</span></span>
+            <select id="key-mute" class="compact-select"></select>
+          </label>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#mic-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Push-to-talk / mute</span></span>
+            <select id="key-talk" class="compact-select"></select>
+          </label>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#marker-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Add marker</span></span>
+            <select id="key-marker" class="compact-select"></select>
+          </label>
+        </div>
+        <p id="shortcut-status" class="detail setting-note"></p>
+      </section>
+      <section class="settings-section">
+        <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#monitor-icon"/></svg><span>Desktop</span></h2>
+        <div class="settings-group">
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#sun-moon-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Theme</span></span>
+            <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+          </label>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#wave-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Visualization</span></span>
+            <select id="visualization"><option>Bars</option><option>Dots</option><option>Ribbon</option><option>Equalizer</option><option>Horizon</option><option>Pulse</option></select>
+          </label>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#power-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Start at login</span><small class="setting-sub">Launch minimized to system tray</small></span>
+            <input id="autostart" type="checkbox">
+          </label>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#minimize-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Close to tray</span><small class="setting-sub">Keep running in the background when closed</small></span>
+            <input id="close-to-tray" type="checkbox">
+          </label>
         </div>
       </section>
-      <section class="card stack">
-        <h2><svg class="icon" aria-hidden="true"><use href="#monitor-icon"/></svg> Desktop</h2>
-        <div class="preferences">
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#sun-moon-icon"/></svg><span>Theme</span></span><select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#wave-icon"/></svg><span>Visualization</span></span><select id="visualization"><option>Bars</option><option>Dots</option><option>Ribbon</option><option>Equalizer</option><option>Horizon</option><option>Pulse</option></select></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#power-icon"/></svg><span>Start VoxTether at login</span></span><input id="autostart" type="checkbox"></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#minimize-icon"/></svg><span>Close to tray</span></span><input id="close-to-tray" type="checkbox"></label>
-          <label><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>Auto-check for updates</span></span><input id="auto-update" type="checkbox"></label>
+      <section class="settings-section">
+        <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#phone-icon"/></svg><span>Paired devices</span></h2>
+        <div id="paired-list" class="settings-group"></div>
+      </section>
+      <section class="settings-section">
+        <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#heart-icon"/></svg><span>Credits</span></h2>
+        <div class="settings-group">
+          <button id="creator" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#link-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">theonlyasdk</span><small class="setting-sub">Creator · GitHub</small></span>
+            <svg class="icon setting-trailing" aria-hidden="true"><use href="#external-link-icon"/></svg>
+          </button>
+          <button id="website" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#globe-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Website</span><small class="setting-sub">theonlyasdk.github.io</small></span>
+            <svg class="icon setting-trailing" aria-hidden="true"><use href="#external-link-icon"/></svg>
+          </button>
+          <button id="source" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#folder-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Source code</span><small class="setting-sub">theonlyasdk/VoxTether</small></span>
+            <svg class="icon setting-trailing" aria-hidden="true"><use href="#external-link-icon"/></svg>
+          </button>
         </div>
       </section>
-      <section class="card stack"><h2><svg class="icon" aria-hidden="true"><use href="#phone-icon"/></svg> Paired phones</h2><div id="paired-list"></div></section>
-      <section class="card stack">
-        <h2><svg class="icon" aria-hidden="true"><use href="#heart-icon"/></svg> Credits</h2>
-        <div class="actions">
-          <button id="creator"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span>theonlyasdk on GitHub</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
-          <button id="website"><svg class="icon" aria-hidden="true"><use href="#globe-icon"/></svg><span>Website</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
-          <button id="source"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg><span>VoxTether source</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
-        </div>
-      </section>
-      <section class="card stack">
-        <h2><svg class="icon" aria-hidden="true"><use href="#info-icon"/></svg> About</h2>
-        <div class="actions">
-          <button data-policy="Privacy Policy"><svg class="icon" aria-hidden="true"><use href="#shield-check-icon"/></svg><span>Privacy Policy</span></button>
-          <button data-policy="Terms of Service"><svg class="icon" aria-hidden="true"><use href="#file-text-icon"/></svg><span>Terms of Service</span></button>
-          <button id="feedback"><svg class="icon" aria-hidden="true"><use href="#message-square-icon"/></svg><span>Feedback</span><svg class="icon external-indicator" aria-hidden="true"><use href="#external-link-icon"/></svg></button>
-          <button id="check-updates"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>Check for updates</span><span id="update-badge" class="setting-meta"></span></button>
-          <div class="setting-row static-row"><span class="setting-label"><svg class="icon" aria-hidden="true"><use href="#info-icon"/></svg><span>Version</span></span><span id="app-version" class="setting-meta"></span></div>
+      <section class="settings-section">
+        <h2 class="settings-heading"><svg class="icon" aria-hidden="true"><use href="#info-icon"/></svg><span>About</span></h2>
+        <div class="settings-group">
+          <button type="button" class="setting-item" data-policy="Privacy Policy">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#shield-check-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Privacy Policy</span></span>
+            <svg class="icon setting-trailing setting-chevron-right" aria-hidden="true"><use href="#chevron-icon"/></svg>
+          </button>
+          <button type="button" class="setting-item" data-policy="Terms of Service">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#file-text-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Terms of Service</span></span>
+            <svg class="icon setting-trailing setting-chevron-right" aria-hidden="true"><use href="#chevron-icon"/></svg>
+          </button>
+          <button id="feedback" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#message-square-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Feedback</span></span>
+            <svg class="icon setting-trailing" aria-hidden="true"><use href="#external-link-icon"/></svg>
+          </button>
+          <button id="check-updates" type="button" class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#refresh-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Check for updates</span><small id="update-badge" class="setting-sub">Check GitHub releases</small></span>
+            <svg class="icon setting-trailing setting-chevron-right" aria-hidden="true"><use href="#chevron-icon"/></svg>
+          </button>
+          <label class="setting-item">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#refresh-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Auto-check for updates</span><small class="setting-sub">Check for new releases automatically</small></span>
+            <input id="auto-update" type="checkbox">
+          </label>
+          <div class="setting-item static-row">
+            <svg class="icon setting-icon" aria-hidden="true"><use href="#info-icon"/></svg>
+            <span class="setting-copy"><span class="setting-title">Version</span></span>
+            <span id="app-version" class="setting-meta"></span>
+          </div>
         </div>
       </section>
     </section>
@@ -512,17 +594,34 @@
       </div>
     </form>
   </dialog>
-  <dialog id="update-dialog" aria-labelledby="update-dialog-title">
-    <form method="dialog" class="form">
-      <h2 id="update-dialog-title">Update available</h2>
-      <p id="update-dialog-copy" class="muted"></p>
-      <p id="update-notes" class="update-notes" hidden></p>
-      <progress id="update-progress" class="meter" max="1" value="0" hidden></progress>
-      <p id="update-progress-text" class="detail" hidden></p>
-      <p id="update-error" class="error"></p>
-      <div class="actions">
-        <button id="update-later" value="cancel"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg>Later</button>
-        <button id="update-install" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg><span>Download &amp; install</span></button>
+  <dialog id="update-dialog" class="update-dialog" aria-labelledby="update-dialog-title">
+    <form method="dialog" class="form update-dialog-form">
+      <div class="update-hero">
+        <svg id="update-hero-icon" class="icon update-hero-icon" aria-hidden="true"><use href="#export-icon"/></svg>
+        <h2 id="update-dialog-title">Update available</h2>
+      </div>
+      <div id="update-checking" class="update-checking" hidden>
+        <span class="spinner" aria-label="Checking for updates"></span>
+      </div>
+      <p id="update-status-copy" class="muted update-status-copy" hidden></p>
+      <div id="update-version-row" class="update-version-row" hidden>
+        <span id="update-ver-current" class="update-ver-current"></span>
+        <svg class="icon update-ver-arrow" aria-label="to"><use href="#arrow-right-icon"/></svg>
+        <span id="update-ver-new" class="update-ver-new"></span>
+      </div>
+      <p id="update-size" class="update-size" hidden></p>
+      <div id="update-notes" class="update-notes" hidden></div>
+      <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+        <progress id="update-progress" class="meter" max="1" value="0"></progress>
+        <div class="update-progress-stats">
+          <span id="update-progress-bytes"></span>
+          <span id="update-progress-speed"></span>
+        </div>
+      </div>
+      <p id="update-error" class="error update-error"></p>
+      <div class="actions update-actions">
+        <button id="update-later" value="cancel" autofocus><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg><span>Later</span></button>
+        <button id="update-install" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg><span>Update</span></button>
       </div>
     </form>
   </dialog>

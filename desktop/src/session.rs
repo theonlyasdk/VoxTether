@@ -9,10 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -31,10 +34,13 @@ pub struct Preferences {
     pub hotkeys: crate::shortcuts::Hotkeys,
     pub autostart: bool,
     pub close_to_tray: bool,
+    pub tray_notice_shown: bool,
     pub visualization: Visualization,
     pub theme: Theme,
     pub suppress_version_warning: bool,
     pub auto_update: bool,
+    pub last_update_check_ms: u64,
+    pub last_update_check_version: String,
 }
 
 impl Default for Preferences {
@@ -48,10 +54,13 @@ impl Default for Preferences {
             hotkeys: crate::shortcuts::Hotkeys::default(),
             autostart: false,
             close_to_tray: true,
+            tray_notice_shown: false,
             visualization: Visualization::Bars,
             theme: Theme::System,
             suppress_version_warning: false,
             auto_update: true,
+            last_update_check_ms: 0,
+            last_update_check_version: String::new(),
         }
     }
 }
@@ -154,6 +163,7 @@ pub struct Inner {
     pub style_changed: tokio::sync::Notify,
     pub cancel: watch::Sender<u64>,
     pub update: Mutex<crate::updater::UpdateState>,
+    pub shutdown: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -246,10 +256,14 @@ impl App {
             style_changed: tokio::sync::Notify::new(),
             cancel: watch::channel(0).0,
             update: Mutex::default(),
+            shutdown: AtomicBool::new(false),
         }));
         let weak = Arc::downgrade(&app.0);
         std::thread::spawn(move || {
             while let Some(inner) = weak.upgrade() {
+                if inner.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 let wired = discovery::wired();
                 *inner.wired.lock().unwrap() = wired;
                 drop(inner);
@@ -515,6 +529,9 @@ impl App {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
+                if inner.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 let app = App(inner);
                 let stage_idle = app.0.status.lock().unwrap().stage == "Idle";
                 let has_peers = !app.0.prefs.lock().unwrap().peers.is_empty();
@@ -1276,6 +1293,8 @@ impl App {
     ) -> Result<StreamEnd> {
         let (mut reader, mut writer) = tokio::io::split(stream);
         let (wave_tx, mut wave_rx) = tokio::sync::mpsc::channel::<f32>(64);
+        let wave_queue = Mutex::new(VecDeque::<f32>::with_capacity(48));
+        let wave_notify = tokio::sync::Notify::new();
         let clock = Instant::now();
         let status_updates = async {
             let mut status_tick = tokio::time::interval(Duration::from_millis(500));
@@ -1496,8 +1515,14 @@ impl App {
                         wave_frames += frames;
                         wave_peak = wave_peak.max(output_peak);
                         if wave_frames >= (format.rate as usize / 100) * 3 {
-                            status.waveform.rotate_left(1);
-                            status.waveform[47] = wave_peak;
+                            {
+                                let mut queue = wave_queue.lock().unwrap();
+                                if queue.len() >= 48 {
+                                    queue.pop_front();
+                                }
+                                queue.push_back(wave_peak);
+                            }
+                            wave_notify.notify_one();
                             let _ = wave_tx.try_send(wave_peak);
                             wave_frames = 0;
                             wave_peak = 0.0;
@@ -1515,9 +1540,39 @@ impl App {
             #[allow(unreachable_code)]
             Ok(StreamEnd::Closed)
         };
+        let wave_pacer = async {
+            loop {
+                let next = {
+                    let mut queue = wave_queue.lock().unwrap();
+                    queue.pop_front().map(|peak| (peak, queue.len()))
+                };
+                let Some((peak, remaining)) = next else {
+                    wave_notify.notified().await;
+                    continue;
+                };
+                {
+                    let mut status = self.0.status.lock().unwrap();
+                    status.waveform.rotate_left(1);
+                    status.waveform[47] = peak;
+                }
+                let delay_ms = if remaining > 12 {
+                    10
+                } else if remaining > 4 {
+                    16
+                } else if remaining > 0 {
+                    22
+                } else {
+                    28
+                };
+                sleep(Duration::from_millis(delay_ms)).await;
+            }
+            #[allow(unreachable_code)]
+            Ok(StreamEnd::Closed)
+        };
         tokio::select! {
             result = status_updates => result,
             result = receive => result,
+            result = wave_pacer => result,
         }
     }
 }
@@ -2159,6 +2214,7 @@ mod tests {
         let (server, peer) = test_server_and_peer(address, Some("svc-ver"), false)?;
         let acceptor = TlsAcceptor::from(Arc::new(server));
 
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let server_task = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await?;
             let mut tls = acceptor.accept(tcp).await?;
@@ -2196,7 +2252,7 @@ mod tests {
                 }),
             )
             .await?;
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), done_rx).await;
             Ok::<_, anyhow::Error>(())
         });
 
@@ -2209,7 +2265,7 @@ mod tests {
         let mut name = peer.name.clone();
         assert!(app.commit_autoconnect(established, false, &mut name, creds));
 
-        for _ in 0..40 {
+        for _ in 0..100 {
             let snap = app.snapshot();
             if snap.status.stage == "Streaming" {
                 assert_eq!(snap.status.peer_version.as_deref(), Some("0.1.0"));
@@ -2217,12 +2273,13 @@ mod tests {
                 assert!(snap.status.problem.is_empty());
                 break;
             }
-            sleep(Duration::from_millis(15)).await;
+            sleep(Duration::from_millis(20)).await;
         }
         let snap = app.snapshot();
         assert_eq!(snap.status.stage, "Streaming");
         assert!(snap.status.version_mismatch);
         assert!(snap.status.problem.is_empty());
+        let _ = done_tx.send(());
         let _ = app.close_link(true);
         server_task.await??;
         Ok(())
