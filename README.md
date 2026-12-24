@@ -12,12 +12,6 @@ VoxTether streams audio from the microphone of an Android device over a local ne
 
 You will need to approve the first connection on the phone. After that, your phone should auto-connect when you open VoxTether on your PC and phone. Don't forget to choose the virtual output device in VoxTether (make sure it's VB-Cable input) and the corresponding microphone in your call or recording app (VB-Cable output)
 
-## Virtual Device Guide
-
-| Platform | What VoxTether uses | What to select in other apps |
-| --- | --- | --- |
-| Windows | WASAPI playback to signed VB-CABLE. **Set up virtual microphone** opens the official installer instructions. VB-CABLE is a separate download. | **CABLE Output (VB-Audio Virtual Cable)** |
-
 ## How it works
 
 ```mermaid
@@ -51,7 +45,7 @@ node prepare-ui.mjs
 cargo run --locked
 ```
 
-Run `cargo test --locked` to run the test suite. With the Tauri CLI installed, use `cargo tauri build` to package the app, or `cargo tauri build --debug --bundles nsis` for a Windows debug installer.
+To run the tests, use `cargo test --locked`. To create installers for Windows, install the Tauri CLI and run `cargo tauri build` (or `cargo tauri build --debug --bundles nsis` for a quick debug installer).
 
 ## FAQ
 
