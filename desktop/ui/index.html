@@ -196,6 +196,7 @@
     <symbol id="heart-icon" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" /></symbol>
     <symbol id="arrow-right-icon" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
     <symbol id="alert-circle-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></symbol>
+    <symbol id="qr-icon" viewBox="0 0 24 24"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></symbol>
     <symbol id="timer-icon" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2" />
   <line x1="12" x2="15" y1="14" y2="11" />
   <circle cx="12" cy="14" r="8" /></symbol>
@@ -290,35 +291,28 @@
           <p id="record-problem" class="error"></p>
         </section>
         <section id="pairing-card" class="phones stack">
-          <div class="row split wrap phones-header">
-            <h2><svg class="icon" aria-hidden="true"><use href="#phone-icon"/></svg> Phones</h2>
+          <div class="idle-hero-actions">
             <div class="segment">
               <span class="pill-slider" aria-hidden="true"></span>
               <button type="button" id="wifi-tab" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#wifi-icon"/></svg>Wi-Fi</button>
               <button type="button" id="usb-tab" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>USB</button>
             </div>
+            <div class="pair-cta-stack">
+              <button id="pair-qr-button" type="button" class="tonal-pill"><svg class="icon" aria-hidden="true"><use href="#qr-icon"/></svg><span>Pair with QR code</span></button>
+              <button id="pair-manual-button" type="button" class="text-pill"><span>Pair manually</span></button>
+            </div>
+          </div>
+          <p class="usb-hint" id="usb-status" hidden></p>
+          <div id="usb-help" class="usb-help" hidden>
+            <button id="usb-accessory" type="button" class="tonal-pill" hidden><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg><span>Set up USB accessory</span></button>
           </div>
           <div id="devices" class="devices"></div>
-          <p class="detail" id="usb-status" hidden></p>
-          <div id="usb-help" class="form" hidden>
-            <button id="usb-accessory" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#usb-icon"/></svg>Set up USB accessory</button>
-          </div>
-          <div id="pairing-options" class="pairing-options">
-            <details id="qr-details">
-              <summary>Pair new phone</summary>
-              <figure class="setup" id="qr-panel">
-                <canvas hidden id="qr" role="img" aria-label="Temporary Wi-Fi pairing code"></canvas>
-                <figcaption id="qr-caption">Preparing a pairing code…</figcaption>
-              </figure>
-            </details>
-            <details id="manual">
-              <summary>Pair manually</summary>
-              <form id="connect-form" class="manual-form">
-                <label>Phone address<input id="address" placeholder="192.168.1.24:41873" spellcheck="false" required></label>
-                <label>Pairing code<input id="pair-code" type="password" placeholder="From the phone" autocomplete="off" spellcheck="false"></label>
-                <button id="link-button" class="primary"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>Connect</button>
-              </form>
-            </details>
+          <div id="offline-wrap" class="offline-wrap" hidden>
+            <button id="offline-toggle" type="button" class="text-pill offline-toggle" aria-expanded="false">
+              <span id="offline-toggle-label">Saved offline</span>
+              <svg class="icon setting-chevron" aria-hidden="true"><use href="#chevron-icon"/></svg>
+            </button>
+            <div id="offline-devices" class="devices" hidden></div>
           </div>
         </section>
       </div>
@@ -357,59 +351,16 @@
       <div id="fx-footer"><div id="fx-trim"></div><span id="fx-load"></span></div>
       <div class="fx-sr" id="fx-announcement" role="status"></div>
     </section>
-    <section id="page-library" class="library-shell" aria-label="Recording library" hidden>
-      <aside class="library-list">
-        <div class="row split library-header">
-          <h1 class="library-title">Recordings</h1>
-          <button id="refresh-library" class="compact" aria-label="Refresh recordings" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
-        </div>
-        <div id="takes" class="take-list"></div>
-        <div id="library-empty">
-          <svg class="icon" aria-hidden="true"><use href="#record-icon"/></svg>
-          <p>Your saved recordings will appear here.</p>
-        </div>
-      </aside>
-      <article id="take-details" class="playback" hidden>
-        <div class="row split take-header">
-          <div class="take-heading">
-            <h2 id="take-name">Recording</h2>
-            <p id="take-format" class="muted"></p>
-          </div>
-          <button id="rename-take" class="compact" aria-label="Rename recording" title="Rename"><svg class="icon" aria-hidden="true"><use href="#edit-icon"/></svg>Rename</button>
-        </div>
-        <div class="player-scrubber">
-          <canvas id="wave" class="waveform" aria-label="Recording waveform with markers"></canvas>
-          <div class="row split player-times">
-            <span id="player-elapsed" class="player-time">0:00</span>
-            <span id="player-duration" class="player-time">0:00</span>
-          </div>
-        </div>
-        <div class="player-transport">
-          <button id="prev-take" type="button" class="transport-step" aria-label="Previous recording" title="Previous"><svg class="icon" aria-hidden="true"><use href="#skip-back-icon"/></svg></button>
-          <button id="play-pause-take" type="button" class="primary player-play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#play-icon"/></svg><span>Play</span></button>
-          <button id="next-take" type="button" class="transport-step" aria-label="Next recording" title="Next"><svg class="icon" aria-hidden="true"><use href="#skip-forward-icon"/></svg></button>
-        </div>
-        <audio id="player" preload="metadata" hidden></audio>
-        <div id="take-markers" class="markers"></div>
-        <details id="trim-details">
-          <summary>Trim</summary>
-          <div class="form trim-body">
-            <div class="row trim">
-              <label>Start (s)<div class="row trim-field"><input id="trim-start" type="number" min="0" step="any"><button id="set-trim-start" type="button" class="compact">Set start</button></div></label>
-              <label>End (s)<div class="row trim-field"><input id="trim-end" type="number" min="0" step="any"><button id="set-trim-end" type="button" class="compact">Set end</button></div></label>
-            </div>
-            <div class="actions">
-              <button id="save-trim" class="primary"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg>Save copy</button>
-              <button id="replace-trim" class="warning"><svg class="icon" aria-hidden="true"><use href="#replace-icon"/></svg>Replace original</button>
-            </div>
-          </div>
-        </details>
-        <div class="take-actions">
-          <button id="reveal-take"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg>Folder</button>
-          <button id="export-take"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg>Save as</button>
-          <button id="delete-take" class="warning"><svg class="icon" aria-hidden="true"><use href="#delete-icon"/></svg>Delete</button>
-        </div>
-      </article>
+    <section id="page-library" class="library-page stack" aria-label="Recording library" hidden>
+      <div class="row split library-header">
+        <h1 class="library-title">Recordings</h1>
+        <button id="refresh-library" type="button" class="tonal-icon-btn" aria-label="Refresh recordings" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
+      </div>
+      <div id="takes" class="take-list"></div>
+      <div id="library-empty">
+        <svg class="icon" aria-hidden="true"><use href="#record-icon"/></svg>
+        <p>Your saved recordings will appear here.</p>
+      </div>
     </section>
     <section id="page-settings" class="settings stack" aria-label="Settings" hidden>
       <h1>Settings</h1>
@@ -428,13 +379,13 @@
               <svg class="icon setting-chevron" aria-hidden="true"><use href="#chevron-icon"/></svg>
             </summary>
             <div class="details-body stack">
-              <div class="row split">
-                <label class="grow"><select aria-label="Output" id="outputs"><option value="">Automatic</option></select></label>
-                <button id="refresh-outputs" type="button" class="compact"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>Refresh</button>
+              <div class="output-picker-row">
+                <select aria-label="Output" id="outputs"><option value="">Automatic</option></select>
+                <button id="refresh-outputs" type="button" class="tonal-icon-btn" aria-label="Refresh virtual microphones" title="Refresh virtual microphones"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
               </div>
               <p id="output-help" class="detail"></p>
               <div class="detail"><div id="format"></div><div id="device-format"></div><div id="health"></div><div id="processing"></div></div>
-              <button id="driver-button" type="button"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg>Set up virtual microphone</button>
+              <button id="driver-button" type="button" class="tonal-action"><svg class="icon" aria-hidden="true"><use href="#settings-icon"/></svg><span>Set up virtual microphone</span></button>
             </div>
           </details>
           <button id="open-effects" type="button" class="setting-item">
@@ -451,7 +402,7 @@
             <div class="details-body stack">
               <p class="muted">Turn off VoxTether noise cancellation. In NVIDIA Broadcast, choose CABLE Output as the microphone and turn on Noise Removal, then select Microphone (NVIDIA Broadcast) in your calling app.</p>
               <p class="muted">Broadcast runs separately; its effects won’t appear in VoxTether recordings.</p>
-              <button id="broadcast" type="button" class="compact"><svg class="icon" aria-hidden="true"><use href="#external-link-icon"/></svg>Get NVIDIA Broadcast</button>
+              <button id="broadcast" type="button" class="tonal-action"><svg class="icon" aria-hidden="true"><use href="#external-link-icon"/></svg><span>Get NVIDIA Broadcast</span></button>
             </div>
           </details>
         </div>
@@ -566,6 +517,53 @@
       </section>
     </section>
   </main>
+  <dialog id="player-sheet" class="bottom-sheet" closedby="any" aria-labelledby="take-name">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <article id="take-details" class="playback">
+      <div class="row split take-header">
+        <div class="take-heading">
+          <h2 id="take-name">Recording</h2>
+          <p id="take-format" class="muted"></p>
+        </div>
+        <div class="sheet-top-actions">
+          <button id="rename-take" type="button" class="tonal-icon-btn" aria-label="Rename recording" title="Rename"><svg class="icon" aria-hidden="true"><use href="#edit-icon"/></svg></button>
+          <button id="close-player" type="button" class="tonal-icon-btn" aria-label="Close player" title="Close" autofocus><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg></button>
+        </div>
+      </div>
+      <div class="player-scrubber">
+        <canvas id="wave" class="waveform" aria-label="Recording waveform with markers"></canvas>
+        <div class="row split player-times">
+          <span id="player-elapsed" class="player-time">0:00</span>
+          <span id="player-duration" class="player-time">0:00</span>
+        </div>
+      </div>
+      <div class="player-transport">
+        <button id="prev-take" type="button" class="transport-step" aria-label="Previous recording" title="Previous"><svg class="icon" aria-hidden="true"><use href="#skip-back-icon"/></svg></button>
+        <button id="play-pause-take" type="button" class="primary player-play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#play-icon"/></svg><span>Play</span></button>
+        <button id="next-take" type="button" class="transport-step" aria-label="Next recording" title="Next"><svg class="icon" aria-hidden="true"><use href="#skip-forward-icon"/></svg></button>
+      </div>
+      <audio id="player" preload="metadata" hidden></audio>
+      <div id="take-markers" class="markers"></div>
+      <details id="trim-details">
+        <summary>Trim</summary>
+        <div class="form trim-body">
+          <div class="row trim">
+            <label>Start (s)<div class="row trim-field"><input id="trim-start" type="number" min="0" step="any"><button id="set-trim-start" type="button" class="compact">Set start</button></div></label>
+            <label>End (s)<div class="row trim-field"><input id="trim-end" type="number" min="0" step="any"><button id="set-trim-end" type="button" class="compact">Set end</button></div></label>
+          </div>
+          <div class="actions">
+            <button id="save-trim" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#save-icon"/></svg><span>Save copy</span></button>
+            <button id="replace-trim" type="button" class="warning"><svg class="icon" aria-hidden="true"><use href="#replace-icon"/></svg><span>Replace original</span></button>
+          </div>
+        </div>
+      </details>
+      <div class="take-actions">
+        <button id="reveal-take" type="button"><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg><span>Folder</span></button>
+        <button id="export-take" type="button"><svg class="icon" aria-hidden="true"><use href="#export-icon"/></svg><span>Save as</span></button>
+        <button id="delete-take" type="button" class="warning"><svg class="icon" aria-hidden="true"><use href="#delete-icon"/></svg><span>Delete</span></button>
+      </div>
+    </article>
+  </dialog>
   <dialog id="policy" aria-labelledby="policy-title">
     <form method="dialog" class="row split">
       <h2 id="policy-title"></h2>
@@ -591,6 +589,37 @@
       <label class="dialog-check"><input id="version-dont-show" type="checkbox"><span>Don’t show again</span></label>
       <div class="actions">
         <button id="version-dialog-ok" value="ok" class="primary"><svg class="icon" aria-hidden="true"><use href="#check-icon"/></svg><span>Continue</span></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="qr-dialog" class="pairing-dialog" aria-labelledby="qr-dialog-title">
+    <form method="dialog" class="form update-dialog-form">
+      <div class="update-hero">
+        <svg class="icon update-hero-icon" aria-hidden="true"><use href="#qr-icon"/></svg>
+        <h2 id="qr-dialog-title">Pair new phone</h2>
+      </div>
+      <p id="qr-caption" class="muted update-status-copy">Preparing a pairing code…</p>
+      <figure class="setup qr-dialog-figure" id="qr-panel">
+        <canvas hidden id="qr" role="img" aria-label="Temporary Wi-Fi pairing code"></canvas>
+      </figure>
+      <div class="actions">
+        <button id="qr-manual-switch" type="button"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span>Pair manually</span></button>
+        <button id="qr-close" value="cancel" class="primary" autofocus><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg><span>Close</span></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="manual-dialog" class="pairing-dialog" aria-labelledby="manual-dialog-title">
+    <form id="connect-form" class="form update-dialog-form manual-dialog-form">
+      <div class="update-hero">
+        <svg class="icon update-hero-icon" aria-hidden="true"><use href="#link-icon"/></svg>
+        <h2 id="manual-dialog-title">Pair manually</h2>
+      </div>
+      <p class="muted update-status-copy">Enter the address and pairing code shown on your phone.</p>
+      <label class="dialog-field"><span>Phone address</span><input id="address" placeholder="192.168.1.24:41873" spellcheck="false" required></label>
+      <label class="dialog-field"><span>Pairing code</span><input id="pair-code" type="password" placeholder="From the phone" autocomplete="off" spellcheck="false"></label>
+      <div class="actions">
+        <button id="manual-cancel" type="button"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg><span>Cancel</span></button>
+        <button id="link-button" type="submit" class="primary"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span>Connect</span></button>
       </div>
     </form>
   </dialog>

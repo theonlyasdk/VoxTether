@@ -80,7 +80,7 @@ let activeTake: Take | null = null;
 let selectedPeaks: number[] = [];
 let playbackRequest = 0;
 let lastOutputConfigured: boolean | null = null;
-let lastHasPeers: boolean | null = null;
+let offlineOpen = false;
 let wasSaving = false;
 let showSavedTake = false;
 let markerTimer = 0;
@@ -113,7 +113,7 @@ function fitMiddleEllipsis(el: HTMLElement, fullText: string) {
 }
 
 function fitAllDeviceNames() {
-  for (const el of document.querySelectorAll<HTMLElement>("#devices .device-name")) {
+  for (const el of document.querySelectorAll<HTMLElement>("#devices .device-name, #offline-devices .device-name")) {
     const full = el.dataset.fullName;
     if (full) fitMiddleEllipsis(el, full);
   }
@@ -143,9 +143,10 @@ function syncPillSliders(instant = false) {
 
 function mode(usb: boolean, notify = true) {
   wired = usb;
-  get("qr-details").hidden = usb;
+  get("pair-qr-button").hidden = usb;
   get("usb-status").hidden = !usb;
-  get<HTMLDetailsElement>("manual").open = false;
+  const qrModal = get<HTMLDialogElement>("qr-dialog");
+  if (usb && qrModal.open) qrModal.close();
   write("usb-status", "");
   if (notify) void run(() => call("pairing_mode", { usb }));
   get("wifi-tab").setAttribute("aria-pressed", String(!usb));
@@ -155,6 +156,7 @@ function mode(usb: boolean, notify = true) {
   get<HTMLInputElement>("address").value = "";
   get<HTMLInputElement>("pair-code").value = "";
   selectedName = "";
+  offlineOpen = false;
   if (cache) renderDevices(cache);
   if (notify) schedulePairingPoll(0);
 }
@@ -222,8 +224,10 @@ function renderDevices(state: Snapshot) {
   if (key === deviceKey) return;
   deviceKey = key;
   const list = get("devices");
+  const offlineList = get("offline-devices");
   list.replaceChildren();
-  const appendGroup = (title: string, items: Device[], kind: "ready" | "new" | "offline") => {
+  offlineList.replaceChildren();
+  const buildGroup = (target: HTMLElement, title: string, items: Device[], kind: "ready" | "new" | "offline") => {
     if (!items.length) return;
     const group = document.createElement("section");
     group.className = "device-group";
@@ -236,6 +240,7 @@ function renderDevices(state: Snapshot) {
     const itemsBox = document.createElement("div");
     itemsBox.className = "device-list";
     for (const device of items) {
+      const displayName = device.name.replace(/^VoxTether\s*·\s*/i, "") || device.name;
       const { element, label } = button(
         device.usb ? "usb" : "phone",
         "",
@@ -245,9 +250,9 @@ function renderDevices(state: Snapshot) {
       label.className = "button-copy";
       const nameSpan = document.createElement("span");
       nameSpan.className = "device-name";
-      nameSpan.dataset.fullName = device.name;
-      nameSpan.textContent = device.name;
-      nameSpan.title = device.name;
+      nameSpan.dataset.fullName = displayName;
+      nameSpan.textContent = displayName;
+      nameSpan.title = displayName;
       const address = document.createElement("small");
       const ip = device.address.split(":")[0];
       address.textContent = kind === "ready" ? `${ip} · Ready` : kind === "new" ? `${ip} · Pair` : `${ip} · Offline`;
@@ -256,11 +261,17 @@ function renderDevices(state: Snapshot) {
       itemsBox.append(element);
     }
     group.append(itemsBox);
-    list.append(group);
+    target.append(group);
   };
-  appendGroup("", ready, "ready");
-  appendGroup("New discovered", unpaired, "new");
-  appendGroup("Saved offline", offline, "offline");
+  buildGroup(list, "", ready, "ready");
+  buildGroup(list, "Nearby phones", unpaired, "new");
+  const hasOffline = offline.length > 0;
+  get("offline-wrap").hidden = !hasOffline;
+  if (!hasOffline) offlineOpen = false;
+  get("offline-toggle").setAttribute("aria-expanded", String(offlineOpen));
+  write("offline-toggle-label", `Saved offline (${offline.length})`);
+  offlineList.hidden = !offlineOpen;
+  if (hasOffline) buildGroup(offlineList, "", offline, "offline");
   requestAnimationFrame(fitAllDeviceNames);
   const peers = get("paired-list");
   peers.replaceChildren();
@@ -324,11 +335,12 @@ function render(state: Snapshot) {
   if (idle && pairingWasHidden) {
     positionPillSlider(document.querySelector(".segment"), 'button[aria-pressed="true"]', true);
   }
-  const qrDetails = get<HTMLDetailsElement>("qr-details");
-  qrDetails.hidden = wired || !idle;
-  if (lastHasPeers === null || lastHasPeers !== hasSavedPeers) {
-    qrDetails.open = !hasSavedPeers;
-    lastHasPeers = hasSavedPeers;
+  get("pair-qr-button").hidden = wired || !idle;
+  if (!idle) {
+    const qrModal = get<HTMLDialogElement>("qr-dialog");
+    if (qrModal.open) qrModal.close();
+    const manualModal = get<HTMLDialogElement>("manual-dialog");
+    if (manualModal.open) manualModal.close();
   }
   get("usb-status").hidden = !wired || !idle;
   get("usb-help").hidden = !wired || !idle || get("usb-accessory").hidden;
@@ -349,9 +361,9 @@ function render(state: Snapshot) {
   get("status-label").dataset.concealed = String(streaming && !status.muted && !waveCanvas.hidden);
   const hasUsbWired = wired && state.devices.some((device) => device.usb && device.address !== "127.0.0.1:41874");
   write("status-description", status.name ? `${status.name} · ${status.usb ? "USB" : "Wi-Fi"}` :
-    wired ? (hasUsbWired ? "Select your USB phone below, or start USB hosting on your phone." : "Start USB hosting on your phone.") :
-    hasSavedPeers ? "Open VoxTether on your phone to connect automatically." :
-    "Scan the QR code below to pair your phone.");
+    wired ? (hasUsbWired ? "Select your USB phone below, or start USB hosting on your phone." : "Connect your phone with a USB cable.") :
+    hasSavedPeers ? "Open VoxTether on your phone to connect, or pair with QR." :
+    "Scan a QR code in the VoxTether app on your phone.");
   write("link-problem", status.problem);
   const format = status.format;
   write("format", format ? `${format.source} · ${format.rate.toLocaleString()} Hz · ${format.sample.toUpperCase()} PCM · ${format.channels} ch` : "");
@@ -855,7 +867,7 @@ function recordingTitle(take: Take): string {
   return `Recording · ${formatted}${match[1] ?? ""}`;
 }
 
-async function loadLibrary(preferred?: string) {
+async function loadLibrary(preferred?: string, openSheet = false) {
   const takes = await call<Take[]>("library");
   takesList = takes;
   const list = get("takes");
@@ -866,13 +878,32 @@ async function loadLibrary(preferred?: string) {
     element.dataset.takeId = take.id;
     label.className = "button-copy";
     const meta = document.createElement("small");
-    meta.textContent = `${seconds(take.frames / take.format.rate)} · ${size(take.size)}`;
+    const duration = take.frames / take.format.rate;
+    meta.textContent = `${seconds(duration)} · ${size(take.size)}`;
     label.append(meta);
+    const trailing = svgIcon("play");
+    trailing.setAttribute("class", "icon setting-trailing");
+    element.append(trailing);
     list.append(element);
   }
-  const candidate = takes.find((item) => item.id === preferred) ?? takes[0];
-  if (candidate) await openTake(candidate, false);
-  else { activeTake = null; get("take-details").hidden = true; }
+  const sheet = get<HTMLDialogElement>("player-sheet");
+  if (!takes.length) {
+    activeTake = null;
+    if (sheet.open) sheet.close();
+    return;
+  }
+  if (openSheet) {
+    const candidate = takes.find((item) => item.id === preferred) ?? takes[0];
+    await openTake(candidate, false);
+  } else if (activeTake && sheet.open) {
+    const current = takes.find((item) => item.id === activeTake?.id);
+    if (!current) sheet.close();
+    else {
+      for (const item of document.querySelectorAll<HTMLButtonElement>("#takes button")) {
+        item.setAttribute("aria-pressed", String(item.dataset.takeId === current.id));
+      }
+    }
+  }
 }
 
 function renderMarkers(take: Take) {
@@ -954,7 +985,9 @@ async function openTake(take: Take, autoPlay = false) {
   }
   get<HTMLButtonElement>("prev-take").disabled = takesList.length < 2;
   get<HTMLButtonElement>("next-take").disabled = takesList.length < 2;
-  get("take-details").hidden = false;
+  const sheet = get<HTMLDialogElement>("player-sheet");
+  if (!sheet.open) sheet.showModal();
+  get<HTMLDetailsElement>("trim-details").open = false;
   write("take-name", recordingTitle(take));
   const duration = take.frames / take.format.rate;
   const khz = Number((take.format.rate / 1000).toFixed(1));
@@ -1035,21 +1068,39 @@ function draw() {
     if (endX < width) ctx.fillRect(endX, 0, width - endX, height);
     ctx.globalAlpha = 1;
   }
-  const cursor = player.currentTime / player.duration;
-  const step = width / selectedPeaks.length;
-  selectedPeaks.forEach((peak, index) => {
-    const size = Math.max(2, Math.min(peak, 1) * height * 0.9);
-    ctx.fillStyle = index / selectedPeaks.length <= cursor ? live : accent;
-    ctx.fillRect(index * step, (height - size) / 2, Math.max(1, step - .7), size);
-  });
+  const cursor = player.duration > 0 ? player.currentTime / player.duration : 0;
+  const count = selectedPeaks.length;
+  if (count > 0) {
+    const step = width / count;
+    const barW = Math.max(2, step * 0.64);
+    const radius = barW / 2;
+    for (let index = 0; index < count; index++) {
+      const barH = Math.max(4, Math.min(selectedPeaks[index], 1) * height * 0.84);
+      const x = index * step + (step - barW) / 2;
+      const y = (height - barH) / 2;
+      ctx.fillStyle = index / count <= cursor ? live : accent;
+      ctx.globalAlpha = index / count <= cursor ? 1 : 0.45;
+      ctx.beginPath();
+      ctx.roundRect(x, y, barW, barH, radius);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (player.duration > 0) {
+      const headX = Math.max(1, Math.min(width - 2, cursor * width));
+      ctx.fillStyle = swatch.live;
+      ctx.beginPath();
+      ctx.roundRect(headX - 1, 6, 2.5, height - 12, 1.25);
+      ctx.fill();
+    }
+  }
   if (activeTake) for (const marker of activeTake.markers) {
     ctx.fillStyle = muted;
     const x = marker.frame / Math.max(1, activeTake.frames) * width;
-    ctx.fillRect(Math.min(width - 1, x), 0, 1, height);
+    ctx.fillRect(Math.min(width - 1, x), 0, 1.5, height);
   }
 }
 
-function navigateTo(pageName: string, preferredTakeId?: string) {
+function navigateTo(pageName: string, preferredTakeId?: string, openSheet = false) {
   activePage = pageName;
   document.querySelector("main")?.scrollTo(0, 0);
   for (const page of ["connection", "effects", "library", "settings"]) get(`page-${page}`).hidden = page !== activePage;
@@ -1061,7 +1112,7 @@ function navigateTo(pageName: string, preferredTakeId?: string) {
   if (activePage === "connection") {
     positionPillSlider(document.querySelector(".segment"), 'button[aria-pressed="true"]', true);
   }
-  if (activePage === "library") void run(() => loadLibrary(preferredTakeId ?? activeTake?.id));
+  if (activePage === "library") void run(() => loadLibrary(preferredTakeId, openSheet));
   effects.visible();
 }
 
@@ -1070,11 +1121,33 @@ document.querySelectorAll<HTMLButtonElement>("nav button").forEach((node) => nod
 });
 get("wifi-tab").onclick = () => mode(false);
 get("usb-tab").onclick = () => mode(true);
+get("pair-qr-button").onclick = () => {
+  get<HTMLDialogElement>("qr-dialog").showModal();
+  schedulePairingPoll(0);
+};
+get("pair-manual-button").onclick = () => {
+  get<HTMLDialogElement>("manual-dialog").showModal();
+  get<HTMLInputElement>("address").focus();
+};
+get("qr-manual-switch").onclick = () => {
+  get<HTMLDialogElement>("qr-dialog").close();
+  get<HTMLDialogElement>("manual-dialog").showModal();
+  get<HTMLInputElement>("address").focus();
+};
+get("manual-cancel").onclick = () => get<HTMLDialogElement>("manual-dialog").close();
+get("offline-toggle").onclick = () => {
+  offlineOpen = !offlineOpen;
+  get("offline-toggle").setAttribute("aria-expanded", String(offlineOpen));
+  get("offline-devices").hidden = !offlineOpen;
+  if (offlineOpen) requestAnimationFrame(fitAllDeviceNames);
+};
 get("connect-form").onsubmit = (event) => {
   event.preventDefault();
   void run(async () => {
     await call("connect", { address: value("address"), name: selectedName || "Android phone", usb: wired, code: value("pair-code") || null, service: null, peer_id: null });
     get<HTMLInputElement>("pair-code").value = "";
+    const manualModal = get<HTMLDialogElement>("manual-dialog");
+    if (manualModal.open) manualModal.close();
   });
 };
 get("address").oninput = () => { selectedName = ""; };
@@ -1170,7 +1243,7 @@ get("marker-button").onclick = () => void run(async () => {
 get("open-last-take").onclick = () => {
   showSavedTake = false;
   get("record-saved").hidden = true;
-  navigateTo("library", cache?.last_take_id ?? undefined);
+  navigateTo("library", cache?.last_take_id ?? undefined, true);
 };
 get("gpu-option").hidden = !navigator.userAgent.includes("Windows");
 bind("broadcast", "open_link", () => ({ destination: "broadcast" }));
@@ -1281,11 +1354,31 @@ for (const key of ["mute", "talk", "marker"]) {
 }
 get("autostart").onchange = () => void run(() => call("set_autostart", { enabled: checked("autostart") }));
 get("refresh-library").onclick = () => void run(() => loadLibrary(activeTake?.id));
+get("close-player").onclick = () => get<HTMLDialogElement>("player-sheet").close();
+{
+  const sheet = get<HTMLDialogElement>("player-sheet");
+  sheet.addEventListener("close", () => {
+    get<HTMLAudioElement>("player").pause();
+    for (const item of document.querySelectorAll<HTMLButtonElement>("#takes button")) {
+      item.setAttribute("aria-pressed", "false");
+      item.querySelector("use")?.setAttribute("href", "#record-icon");
+    }
+  });
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e: PointerEvent) => {
+      const r = sheet.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    sheet.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+    sheet.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e)) sheet.close(); });
+  }
+}
 get("rename-take").onclick = () => void run(async () => {
   if (!activeTake) return;
   const { id } = activeTake;
   const newName = await dialog("Rename recording", "", "Rename", recordingTitle(activeTake), "edit");
-  if (newName !== null) { await call("rename_take", { id, name: newName }); await loadLibrary(id); }
+  if (newName !== null) { await call("rename_take", { id, name: newName }); await loadLibrary(id, true); }
 });
 get("delete-take").onclick = () => void run(async () => {
   if (!activeTake) return;
@@ -1293,7 +1386,10 @@ get("delete-take").onclick = () => void run(async () => {
   if (await dialog("Delete recording?", "This removes the file from your recording library.", "Delete", undefined, "delete") !== null) {
     get<HTMLAudioElement>("player").removeAttribute("src");
     get<HTMLAudioElement>("player").load();
-    await call("delete_take", { id }); await loadLibrary();
+    await call("delete_take", { id });
+    const sheet = get<HTMLDialogElement>("player-sheet");
+    if (sheet.open) sheet.close();
+    await loadLibrary();
   }
 });
 for (const [id, command] of [["reveal-take", "reveal_take"], ["export-take", "export_take"]]) {
@@ -1305,7 +1401,7 @@ for (const replace of [false, true]) {
     const id = activeTake.id;
     if (replace && await dialog("Replace the original?", "Only the selected range will remain.", "Replace", undefined, "replace") === null) return;
     await call("trim_take", { id, start: number("trim-start"), end: number("trim-end"), replace });
-    await loadLibrary(replace ? id : undefined);
+    await loadLibrary(replace ? id : undefined, true);
   });
 }
 function setTrimBound(bound: "start" | "end") {
@@ -1320,10 +1416,31 @@ function setTrimBound(bound: "start" | "end") {
 get("set-trim-start").onclick = () => setTrimBound("start");
 get("set-trim-end").onclick = () => setTrimBound("end");
 get("trim-start").oninput = get("trim-end").oninput = draw;
-get("wave").onclick = (event) => {
-  const player = get<HTMLAudioElement>("player");
-  if (Number.isFinite(player.duration)) player.currentTime = event.offsetX / get("wave").clientWidth * player.duration;
-};
+{
+  const waveEl = get("wave");
+  const seekAt = (clientX: number) => {
+    const player = get<HTMLAudioElement>("player");
+    const rect = waveEl.getBoundingClientRect();
+    if (!rect.width || !Number.isFinite(player.duration)) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    player.currentTime = ratio * player.duration;
+    draw();
+    syncPlayerUi();
+  };
+  let scrubbing = false;
+  waveEl.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    scrubbing = true;
+    try { waveEl.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    seekAt(event.clientX);
+  });
+  waveEl.addEventListener("pointermove", (event) => {
+    if (scrubbing) seekAt(event.clientX);
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"] as const) {
+    waveEl.addEventListener(name, () => { scrubbing = false; });
+  }
+}
 get("play-pause-take").onclick = () => {
   const player = get<HTMLAudioElement>("player");
   if (!player.src) return;
@@ -1338,13 +1455,32 @@ function stepTake(delta: number) {
 }
 get("prev-take").onclick = () => stepTake(-1);
 get("next-take").onclick = () => stepTake(1);
+let playerRaf = 0;
+function stopPlayerLoop() {
+  if (playerRaf) {
+    cancelAnimationFrame(playerRaf);
+    playerRaf = 0;
+  }
+}
+function tickPlayerLoop() {
+  const player = get<HTMLAudioElement>("player");
+  const sheet = get<HTMLDialogElement>("player-sheet");
+  if (!sheet.open || player.paused || player.ended) {
+    stopPlayerLoop();
+    return;
+  }
+  draw();
+  syncPlayerUi();
+  playerRaf = requestAnimationFrame(tickPlayerLoop);
+}
 get("player").ontimeupdate = () => { draw(); syncPlayerUi(); };
 get("player").onloadedmetadata = () => { draw(); syncPlayerUi(); };
-get("player").onplay = syncPlayerUi;
-get("player").onpause = syncPlayerUi;
-get("player").onended = syncPlayerUi;
+get("player").onplay = () => { syncPlayerUi(); if (!playerRaf && !reducedMotion.matches) playerRaf = requestAnimationFrame(tickPlayerLoop); };
+get("player").onpause = () => { stopPlayerLoop(); draw(); syncPlayerUi(); };
+get("player").onended = () => { stopPlayerLoop(); draw(); syncPlayerUi(); };
 new ResizeObserver(draw).observe(get("wave"));
 new ResizeObserver(fitAllDeviceNames).observe(get("devices"));
+new ResizeObserver(fitAllDeviceNames).observe(get("offline-devices"));
 {
   const tabsNav = document.querySelector<HTMLElement>("nav.tabs");
   const segment = document.querySelector<HTMLElement>(".segment");
