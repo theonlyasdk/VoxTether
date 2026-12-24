@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -273,9 +275,10 @@ class MainActivity : ComponentActivity() {
             var checkingUpdate by remember { mutableStateOf(false) }
             var updateStatus by remember { mutableStateOf("") }
             var downloadingUpdate by remember { mutableStateOf(false) }
-            var downloadProgress by remember { mutableStateOf<Float?>(null) }
+            var downloadProgress by remember { mutableStateOf<DownloadProgress?>(null) }
             var updateError by remember { mutableStateOf("") }
             var needsInstallPermission by remember { mutableStateOf(false) }
+            var installPermissionPrompted by remember { mutableStateOf(false) }
             val uiScope = rememberCoroutineScope()
             val armed = state.stage in listOf("Searching", "Connected", "Streaming")
             LaunchedEffect(state.stage, state.address) {
@@ -297,6 +300,9 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putLong("last_update_check", now).apply()
                         if (found != null) {
                             availableUpdate = found
+                            pendingInstallApk = null
+                            needsInstallPermission = false
+                            installPermissionPrompted = false
                             updateStatus = "Update available: v${found.version}"
                             showUpdateDialog = true
                         }
@@ -304,10 +310,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
             fun runManualUpdateCheck() {
-                if (checkingUpdate || downloadingUpdate) return
+                if (checkingUpdate || downloadingUpdate) {
+                    showUpdateDialog = true
+                    return
+                }
                 checkingUpdate = true
                 updateStatus = "Checking for updates…"
                 updateError = ""
+                pendingInstallApk = null
+                needsInstallPermission = false
+                installPermissionPrompted = false
+                showUpdateDialog = true
                 uiScope.launch {
                     val result = runCatching { checkLatestRelease(appVersion) }
                     checkingUpdate = false
@@ -322,7 +335,8 @@ class MainActivity : ComponentActivity() {
                             updateStatus = "Up to date (v$appVersion)"
                         }
                     }.onFailure { err ->
-                        updateStatus = err.message ?: "Couldn’t check for updates"
+                        updateError = err.message ?: "Couldn’t check for updates"
+                        updateStatus = updateError
                     }
                 }
             }
@@ -829,101 +843,255 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 val update = availableUpdate
-                if (showUpdateDialog && update != null) {
+                if (showUpdateDialog) {
+                    fun dismissUpdateDialog() {
+                        if (!downloadingUpdate) {
+                            showUpdateDialog = false
+                            installPermissionPrompted = false
+                        }
+                    }
                     AlertDialog(
-                        onDismissRequest = { if (!downloadingUpdate) showUpdateDialog = false },
-                        icon = { Icon(Icons.Outlined.SystemUpdate, null, tint = scheme.primary) },
-                        title = { Text("Update available") },
+                        onDismissRequest = ::dismissUpdateDialog,
+                        icon = {
+                            val dialogIcon = if (needsInstallPermission) Icons.Outlined.InstallMobile
+                            else Icons.Outlined.SystemUpdate
+                            Icon(dialogIcon, null, tint = scheme.primary)
+                        },
+                        title = {
+                            Text(
+                                when {
+                                    checkingUpdate -> "Checking for updates"
+                                    update == null && updateError.isNotBlank() -> "Update check failed"
+                                    update == null -> "Up to date"
+                                    needsInstallPermission -> "Ready to install"
+                                    else -> "Update available"
+                                },
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("VoxTether v${update.version} is available (current v$appVersion).")
-                                if (update.notes.isNotBlank()) {
-                                    Text(
-                                        update.notes.take(450),
-                                        style = typography.labelLarge,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (downloadingUpdate) {
-                                    val progress = downloadProgress
-                                    if (progress != null) {
-                                        LinearProgressIndicator(
-                                            progress = { progress },
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                when {
+                                    checkingUpdate -> {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator()
+                                        }
+                                    }
+                                    update == null -> {
+                                        Text(
+                                            if (updateError.isNotBlank()) updateError
+                                            else "You’re running the latest version of VoxTether (v$appVersion).",
+                                            color = if (updateError.isNotBlank()) scheme.error else scheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
-                                        Text("${(progress * 100).toInt()}%", style = typography.labelLarge,
-                                            color = scheme.onSurfaceVariant)
-                                    } else {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                     }
-                                }
-                                if (needsInstallPermission) {
-                                    Text(
-                                        "Allow VoxTether to install app updates in Android settings to finish.",
-                                        style = typography.labelLarge,
-                                        color = scheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (updateError.isNotBlank()) {
-                                    Text(updateError, style = typography.labelLarge, color = scheme.error)
+                                    else -> {
+                                        Text(
+                                            "VoxTether v${update.version} is available (current v$appVersion).",
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (update.sizeBytes > 0L) {
+                                            Text(
+                                                "Download size: ${formatBytes(update.sizeBytes)}",
+                                                style = typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                                color = scheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (update.notes.isNotBlank()) {
+                                            Surface(
+                                                color = scheme.surfaceVariant.copy(alpha = 0.5f),
+                                                shape = shapes.small,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp),
+                                            ) {
+                                                Box(
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .verticalScroll(rememberScrollState())
+                                                        .padding(12.dp),
+                                                ) {
+                                                    MarkdownText(
+                                                        markdown = update.notes,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (downloadingUpdate) {
+                                            val progress = downloadProgress
+                                            val fraction = progress?.fraction
+                                            if (fraction != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { fraction },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            }
+                                            val metricStyle = typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                            val sizeText = when {
+                                                progress == null -> "Starting…"
+                                                progress.totalBytes > 0L -> "${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}"
+                                                else -> formatBytes(progress.downloadedBytes)
+                                            }
+                                            val speedAndPct = buildList {
+                                                if (progress != null && progress.bytesPerSecond > 0L) {
+                                                    add("${formatBytes(progress.bytesPerSecond)}/s")
+                                                }
+                                                if (fraction != null) {
+                                                    add("${(fraction * 100).toInt()}%")
+                                                }
+                                            }.joinToString(" · ")
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(sizeText, style = metricStyle, color = scheme.onSurfaceVariant)
+                                                if (speedAndPct.isNotEmpty()) {
+                                                    Text(speedAndPct, style = metricStyle, color = scheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                        if (needsInstallPermission && installPermissionPrompted) {
+                                            Text(
+                                                "Allow VoxTether to install app updates in Android settings to continue updating.",
+                                                style = typography.labelLarge,
+                                                color = scheme.primary,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (updateError.isNotBlank()) {
+                                            Text(
+                                                updateError,
+                                                style = typography.labelLarge,
+                                                color = scheme.error,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         },
                         confirmButton = {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (needsInstallPermission) {
-                                    ActionButton(
-                                        "Allow installs",
-                                        Icons.Outlined.Settings,
-                                        {
-                                            val intent = Intent(
-                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                                Uri.parse("package:$packageName"),
+                                when {
+                                    checkingUpdate -> {
+                                        ActionButton("Close", Icons.Outlined.Close, ::dismissUpdateDialog, Modifier.fillMaxWidth())
+                                    }
+                                    update == null -> {
+                                        if (updateError.isNotBlank()) {
+                                            ActionButton(
+                                                "Retry",
+                                                Icons.Outlined.Refresh,
+                                                { runManualUpdateCheck() },
+                                                Modifier.fillMaxWidth(),
+                                                ButtonDefaults.buttonColors(),
                                             )
-                                            onInstallPermissionResult = { allowed ->
-                                                needsInstallPermission = !allowed
-                                                if (allowed) showUpdateDialog = false
-                                            }
-                                            installPermission.launch(intent)
-                                        },
-                                        Modifier.fillMaxWidth(),
-                                        ButtonDefaults.buttonColors(),
-                                    )
-                                } else {
-                                    ActionButton(
-                                        if (downloadingUpdate) "Downloading…" else "Download & install",
-                                        Icons.Outlined.Download,
-                                        {
-                                            if (downloadingUpdate) return@ActionButton
-                                            downloadingUpdate = true
-                                            downloadProgress = 0f
-                                            updateError = ""
-                                            uiScope.launch {
-                                                val result = runCatching {
-                                                    downloadUpdateApk(this@MainActivity, update, appVersion) { p ->
-                                                        downloadProgress = p
+                                        }
+                                        ActionButton("Close", Icons.Outlined.Close, ::dismissUpdateDialog, Modifier.fillMaxWidth())
+                                    }
+                                    needsInstallPermission -> {
+                                        if (installPermissionPrompted) {
+                                            ActionButton(
+                                                "Open Settings",
+                                                Icons.Outlined.Settings,
+                                                {
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        "Enable \"Allow from this source\" to continue updating",
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                    val intent = Intent(
+                                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                        Uri.parse("package:$packageName"),
+                                                    )
+                                                    onInstallPermissionResult = { allowed ->
+                                                        needsInstallPermission = !allowed
+                                                        if (allowed) {
+                                                            installPermissionPrompted = false
+                                                            showUpdateDialog = false
+                                                        }
                                                     }
-                                                }
-                                                downloadingUpdate = false
-                                                result.onSuccess { apk ->
-                                                    if (packageManager.canRequestPackageInstalls()) {
+                                                    installPermission.launch(intent)
+                                                },
+                                                Modifier.fillMaxWidth(),
+                                                ButtonDefaults.buttonColors(),
+                                            )
+                                        } else {
+                                            ActionButton(
+                                                "Install Now",
+                                                Icons.Outlined.InstallMobile,
+                                                {
+                                                    val apk = pendingInstallApk
+                                                    if (apk != null && packageManager.canRequestPackageInstalls()) {
+                                                        needsInstallPermission = false
                                                         showUpdateDialog = false
+                                                        pendingInstallApk = null
                                                         installUpdateApk(this@MainActivity, apk)
                                                     } else {
-                                                        pendingInstallApk = apk
-                                                        needsInstallPermission = true
+                                                        installPermissionPrompted = true
                                                     }
-                                                }.onFailure { err ->
-                                                    updateError = err.message ?: "Download failed"
+                                                },
+                                                Modifier.fillMaxWidth(),
+                                                ButtonDefaults.buttonColors(),
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        ActionButton(
+                                            if (downloadingUpdate) "Downloading…" else "Download & install",
+                                            Icons.Outlined.Download,
+                                            {
+                                                if (downloadingUpdate) return@ActionButton
+                                                downloadingUpdate = true
+                                                downloadProgress = DownloadProgress(0L, update.sizeBytes, 0L)
+                                                updateError = ""
+                                                installPermissionPrompted = false
+                                                uiScope.launch {
+                                                    val result = runCatching {
+                                                        downloadUpdateApk(this@MainActivity, update, appVersion) { p ->
+                                                            downloadProgress = p
+                                                        }
+                                                    }
+                                                    downloadingUpdate = false
+                                                    result.onSuccess { apk ->
+                                                        if (packageManager.canRequestPackageInstalls()) {
+                                                            showUpdateDialog = false
+                                                            installUpdateApk(this@MainActivity, apk)
+                                                        } else {
+                                                            pendingInstallApk = apk
+                                                            needsInstallPermission = true
+                                                            installPermissionPrompted = false
+                                                        }
+                                                    }.onFailure { err ->
+                                                        updateError = err.message ?: "Download failed"
+                                                    }
                                                 }
-                                            }
-                                        },
-                                        Modifier.fillMaxWidth(),
-                                        ButtonDefaults.buttonColors(),
-                                    )
+                                            },
+                                            Modifier.fillMaxWidth(),
+                                            ButtonDefaults.buttonColors(),
+                                        )
+                                    }
                                 }
-                                if (!downloadingUpdate) {
-                                    ActionButton("Later", Icons.Outlined.Close, { showUpdateDialog = false },
+                                if (!downloadingUpdate && !checkingUpdate && update != null) {
+                                    ActionButton("Later", Icons.Outlined.Close, ::dismissUpdateDialog,
                                         Modifier.fillMaxWidth())
                                 }
                             }
@@ -1208,12 +1376,16 @@ private fun MuteButton(
 }
 
 @Composable
-private fun ActionButton(
+internal fun ActionButton(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
+    topCorner: Dp = 24.dp,
+    bottomCorner: Dp = 24.dp,
+    pressedTopCorner: Dp = 16.dp,
+    pressedBottomCorner: Dp = 16.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -1222,10 +1394,15 @@ private fun ActionButton(
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
         label = "actionButtonScale",
     )
-    val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) 16.dp else 24.dp,
+    val topCornerRadius by animateDpAsState(
+        targetValue = if (pressed) pressedTopCorner else topCorner,
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-        label = "actionButtonCorner",
+        label = "actionButtonTopCorner",
+    )
+    val bottomCornerRadius by animateDpAsState(
+        targetValue = if (pressed) pressedBottomCorner else bottomCorner,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "actionButtonBottomCorner",
     )
     val colorSpec = remember { tween<Color>(220) }
     val containerColor by animateColorAsState(colors.containerColor, colorSpec, label = "actionBtnBg")
@@ -1246,7 +1423,12 @@ private fun ActionButton(
                 scaleX = scale
                 scaleY = scale
             },
-        shape = RoundedCornerShape(cornerRadius),
+        shape = RoundedCornerShape(
+            topStart = topCornerRadius,
+            topEnd = topCornerRadius,
+            bottomStart = bottomCornerRadius,
+            bottomEnd = bottomCornerRadius,
+        ),
         colors = animatedColors,
         interactionSource = interactionSource,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
