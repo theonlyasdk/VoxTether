@@ -321,7 +321,10 @@ fn launch_windows_installer(path: &PathBuf, kind: InstallKind) -> Result<()> {
                 "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue; \
                  if (Test-Path '{staging}') {{ Remove-Item -LiteralPath '{staging}' -Recurse -Force }}; \
                  Expand-Archive -LiteralPath '{zip}' -DestinationPath '{staging}' -Force; \
-                 Copy-Item -Path '{staging}\\*' -Destination '{dest}' -Recurse -Force; \
+                 $files = Get-ChildItem -LiteralPath '{staging}' -File; \
+                 $dirs = Get-ChildItem -LiteralPath '{staging}' -Directory; \
+                 $src = if ($files.Count -eq 0 -and $dirs.Count -eq 1) {{ $dirs[0].FullName }} else {{ '{staging}' }}; \
+                 Copy-Item -Path (Join-Path $src '*') -Destination '{dest}' -Recurse -Force; \
                  Remove-Item -LiteralPath '{staging}','{zip}' -Recurse -Force -ErrorAction SilentlyContinue; \
                  Start-Process -FilePath '{exe}'",
                 pid = pid,
