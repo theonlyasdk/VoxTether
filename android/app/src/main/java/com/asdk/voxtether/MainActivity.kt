@@ -22,22 +22,30 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -59,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -69,8 +78,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import org.json.JSONObject
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -434,122 +445,243 @@ class MainActivity : ComponentActivity() {
                                             menu = false
                                         }
                                     }
-                                    Column(Modifier.weight(1f).fillMaxWidth().pageScroll().padding(vertical = 28.dp),
-                                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                                        if (state.stage == "Searching") CircularProgressIndicator(Modifier.size(27.dp),
-                                            color = scheme.secondary, strokeWidth = 2.dp)
-                                        else Icon(painterResource(R.drawable.waveform), null,
-                                            Modifier.size(56.dp), tint = scheme.primary)
-                                        Spacer(Modifier.height(14.dp))
-                                        Text(when {
-                                            denied -> "Permission needed"
-                                            state.stage == "Searching" -> "Looking for clients…"
-                                            state.stage == "Streaming" -> "You’re live"
-                                            state.stage == "Connected" -> "Connected"
-                                            state.stage == "Error" -> "Connection error"
-                                            else -> "Ready to stream"
-                                        }, style = typography.headlineLarge,
-                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(when {
-                                            denied -> "Allow microphone and local-network access to host."
-                                            state.problem.isNotBlank() -> state.problem
-                                            state.client.isNotBlank() -> state.client
-                                            state.address == USB_DEBUG -> "Waiting for an authorized USB computer or USB tethering."
-                                            state.address.isNotBlank() -> state.address
-                                            selected == "USB" -> "Connect your phone with a USB cable."
-                                            else -> "Connect both devices to the same Wi-Fi network."
-                                        }, Modifier.widthIn(max = 285.dp), color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                        if (!armed) {
-                                            Spacer(Modifier.height(24.dp))
-                                            ActionButton("$profile quality",
-                                                Icons.Outlined.GraphicEq, { profileMenu = true },
-                                                colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
-                                        }
-                                        if (selected == "Wi-Fi" && (!armed || state.stage == "Searching")) {
-                                            Spacer(Modifier.height(8.dp))
-                                            if (!sending) {
-                                                if (!armed && !hasPairedPeers) {
-                                                    ActionButton("Start hosting", Icons.Outlined.Mic, {
-                                                        scanMessage = ""
-                                                        openScannerAfterPermissions = false
-                                                        pendingQr = null
-                                                        pendingQrRaw = null
-                                                        qrFlow = false
-                                                        mode = "Wi-Fi"
-                                                        requestHosting("Wi-Fi")
-                                                    }, colors = ButtonDefaults.filledTonalButtonColors())
+                                    var cachedFormat by remember { mutableStateOf(state.format) }
+                                    if (state.format != null) cachedFormat = state.format
+                                    val heroHeadline = when {
+                                        denied -> "Permission needed"
+                                        state.stage == "Searching" -> "Looking for clients…"
+                                        state.stage == "Streaming" -> "You’re live"
+                                        state.stage == "Connected" -> "Connected"
+                                        state.stage == "Error" -> "Connection error"
+                                        else -> "Ready to stream"
+                                    }
+                                    val heroSubtitle = when {
+                                        denied -> "Allow microphone and local-network access to host."
+                                        state.problem.isNotBlank() -> state.problem
+                                        state.client.isNotBlank() -> state.client
+                                        state.address == USB_DEBUG -> "Waiting for an authorized USB computer or USB tethering."
+                                        state.address.isNotBlank() -> state.address
+                                        selected == "USB" -> "Connect your phone with a USB cable."
+                                        else -> "Connect both devices to the same Wi-Fi network."
+                                    }
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .pageScroll()
+                                            .padding(vertical = 28.dp)
+                                            .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                                            AnimatedContent(
+                                                targetState = state.stage == "Searching",
+                                                transitionSpec = {
+                                                    (fadeIn(tween(200)) + scaleIn(
+                                                        initialScale = 0.8f,
+                                                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                                    )).togetherWith(fadeOut(tween(140)) + scaleOut(targetScale = 0.8f))
+                                                },
+                                                contentAlignment = Alignment.Center,
+                                                label = "heroStatusIcon",
+                                            ) { searching ->
+                                                if (searching) {
+                                                    CircularProgressIndicator(
+                                                        Modifier.size(27.dp),
+                                                        color = scheme.secondary,
+                                                        strokeWidth = 2.dp,
+                                                    )
                                                 } else {
-                                                    ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
-                                                        requestScan()
-                                                    }, colors = ButtonDefaults.filledTonalButtonColors())
-                                                }
-                                            }
-                                            if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
-                                                color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                                        }
-                                        state.format?.let {
-                                            Spacer(Modifier.height(20.dp))
-                                            Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
-                                                Column(Modifier.padding(16.dp)) {
-                                                    val statusText = when {
-                                                        state.muted -> "Muted"
-                                                        state.pcStatus.isNotBlank() -> state.pcStatus
-                                                        else -> "Streaming"
-                                                    }
-                                                    val statusColor = if (state.muted) scheme.error else scheme.tertiary
-                                                    val metricStyle = typography.labelLarge.copy(fontFeatureSettings = "tnum")
-                                                    Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.CenterStart) {
-                                                        Text(statusText, color = statusColor, maxLines = 1, softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                    Spacer(Modifier.height(8.dp))
-                                                    LiveWaveform(visualization)
-                                                    Spacer(Modifier.height(8.dp))
-                                                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
-                                                        Text(formatSummary(it), style = metricStyle, maxLines = 1,
-                                                            softWrap = false, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                    Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
-                                                        val rttText = state.rttMs?.let { latency -> "Connection latency $latency ms" }
-                                                            ?: "Connection latency – ms"
-                                                        Text(rttText, style = metricStyle, maxLines = 1,
-                                                            softWrap = false, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                    Spacer(Modifier.height(8.dp))
-                                                    MuteButton(
-                                                        muted = state.muted,
-                                                        onToggle = {
-                                                            command(if (state.muted) HostService.UNMUTE else HostService.MUTE)
-                                                        },
-                                                        modifier = Modifier.fillMaxWidth(),
+                                                    Icon(
+                                                        painterResource(R.drawable.waveform),
+                                                        null,
+                                                        Modifier.size(56.dp),
+                                                        tint = scheme.primary,
                                                     )
                                                 }
                                             }
                                         }
-                                    }
-                                    if (selected == "USB" && (armed || voxAccessory() != null) && (state.address.isBlank() || state.address == USB_DEBUG) && state.client.isEmpty()) {
-                                        val accessory = voxAccessory()
-                                        val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
-                                        if (needsAccess) {
-                                            ActionButton(
-                                                "Allow USB accessory",
-                                                Icons.Outlined.Usb,
-                                                {
-                                                    val result = PendingIntent.getBroadcast(this@MainActivity, 8,
-                                                        Intent("com.asdk.voxtether.ACCESSORY_PERMISSION").setPackage(packageName),
-                                                        PendingIntent.FLAG_IMMUTABLE)
-                                                    getSystemService(UsbManager::class.java).requestPermission(accessory, result)
-                                                }, Modifier.fillMaxWidth(),
+                                        Spacer(Modifier.height(14.dp))
+                                        AnimatedContent(
+                                            targetState = heroHeadline,
+                                            transitionSpec = {
+                                                fadeIn(tween(200)).togetherWith(fadeOut(tween(140)))
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            contentAlignment = Alignment.Center,
+                                            label = "heroHeadline",
+                                        ) { headline ->
+                                            Text(
+                                                headline,
+                                                style = typography.headlineLarge,
+                                                textAlign = TextAlign.Center,
                                             )
-                                        } else if (state.address == USB_DEBUG) {
-                                            if (!showUsbHelp) {
-                                                ActionButton("USB troubleshooting", Icons.AutoMirrored.Outlined.HelpOutline,
-                                                    { showUsbHelp = true }, Modifier.fillMaxWidth(),
-                                                    ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
-                                            } else {
-                                                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        AnimatedContent(
+                                            targetState = heroSubtitle,
+                                            transitionSpec = {
+                                                fadeIn(tween(200)).togetherWith(fadeOut(tween(140)))
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            contentAlignment = Alignment.Center,
+                                            label = "heroSubtitle",
+                                        ) { subtitle ->
+                                            Text(
+                                                subtitle,
+                                                Modifier.widthIn(max = 285.dp),
+                                                color = scheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        AnimatedVisibility(
+                                            visible = !armed,
+                                            enter = fadeIn(tween(200)) + expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                            exit = fadeOut(tween(140)) + shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Spacer(Modifier.height(24.dp))
+                                                ActionButton("$profile quality",
+                                                    Icons.Outlined.GraphicEq, { profileMenu = true },
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant))
+                                            }
+                                        }
+                                        AnimatedVisibility(
+                                            visible = selected == "Wi-Fi" && (!armed || state.stage == "Searching"),
+                                            enter = fadeIn(tween(200)) + expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                            exit = fadeOut(tween(140)) + shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Spacer(Modifier.height(8.dp))
+                                                AnimatedVisibility(
+                                                    visible = !sending,
+                                                    enter = fadeIn(tween(180)) + expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+                                                    exit = fadeOut(tween(120)) + shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+                                                ) {
+                                                    if (!armed && !hasPairedPeers) {
+                                                        ActionButton("Start hosting", Icons.Outlined.Mic, {
+                                                            scanMessage = ""
+                                                            openScannerAfterPermissions = false
+                                                            pendingQr = null
+                                                            pendingQrRaw = null
+                                                            qrFlow = false
+                                                            mode = "Wi-Fi"
+                                                            requestHosting("Wi-Fi")
+                                                        }, colors = ButtonDefaults.filledTonalButtonColors())
+                                                    } else {
+                                                        ActionButton("Scan PC QR code", Icons.Outlined.QrCodeScanner, {
+                                                            requestScan()
+                                                        }, colors = ButtonDefaults.filledTonalButtonColors())
+                                                    }
+                                                }
+                                                if (scanMessage.isNotBlank()) Text(scanMessage, Modifier.padding(12.dp),
+                                                    color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                                            }
+                                        }
+                                        AnimatedVisibility(
+                                            visible = state.format != null,
+                                            enter = fadeIn(tween(220)) + expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + scaleIn(initialScale = 0.96f),
+                                            exit = fadeOut(tween(160)) + shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + scaleOut(targetScale = 0.96f),
+                                        ) {
+                                            cachedFormat?.let { activeFormat ->
+                                                Column {
+                                                    Spacer(Modifier.height(20.dp))
+                                                    Surface(Modifier.fillMaxWidth(), shape = shapes.medium) {
+                                                        Column(Modifier.padding(16.dp)) {
+                                                            val statusText = when {
+                                                                state.muted -> "Muted"
+                                                                state.pcStatus.isNotBlank() -> state.pcStatus
+                                                                else -> "Streaming"
+                                                            }
+                                                            val statusColor by animateColorAsState(
+                                                                if (state.muted) scheme.error else scheme.tertiary,
+                                                                tween(200),
+                                                                label = "streamStatusColor",
+                                                            )
+                                                            val metricStyle = typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                                            Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.CenterStart) {
+                                                                Text(statusText, color = statusColor, maxLines = 1, softWrap = false,
+                                                                    overflow = TextOverflow.Ellipsis)
+                                                            }
+                                                            Spacer(Modifier.height(8.dp))
+                                                            LiveWaveform(visualization)
+                                                            Spacer(Modifier.height(8.dp))
+                                                            Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
+                                                                Text(formatSummary(activeFormat), style = metricStyle, maxLines = 1,
+                                                                    softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                            }
+                                                            Box(Modifier.fillMaxWidth().height(22.dp), contentAlignment = Alignment.CenterStart) {
+                                                                val rttText = state.rttMs?.let { latency -> "Connection latency $latency ms" }
+                                                                    ?: "Connection latency – ms"
+                                                                Text(rttText, style = metricStyle, maxLines = 1,
+                                                                    softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                            }
+                                                            Spacer(Modifier.height(8.dp))
+                                                            MuteButton(
+                                                                muted = state.muted,
+                                                                onToggle = {
+                                                                    command(if (state.muted) HostService.UNMUTE else HostService.MUTE)
+                                                                },
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val accessory = voxAccessory()
+                                    val showUsbBar = selected == "USB" &&
+                                        (armed || accessory != null) &&
+                                        (state.address.isBlank() || state.address == USB_DEBUG) &&
+                                        state.client.isEmpty()
+                                    AnimatedVisibility(
+                                        visible = showUsbBar,
+                                        enter = fadeIn(tween(200)) + expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                        exit = fadeOut(tween(140)) + shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)),
+                                    ) {
+                                        val needsAccess = accessory != null && !hasAccessoryAccess(accessory)
+                                        val usbState = when {
+                                            needsAccess -> 0
+                                            state.address == USB_DEBUG && !showUsbHelp -> 1
+                                            state.address == USB_DEBUG -> 2
+                                            else -> 3
+                                        }
+                                        AnimatedContent(
+                                            targetState = usbState,
+                                            transitionSpec = {
+                                                fadeIn(tween(180)).togetherWith(fadeOut(tween(120)))
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            contentAlignment = Alignment.Center,
+                                            label = "usbActionBar",
+                                        ) { step ->
+                                            when (step) {
+                                                0 -> ActionButton(
+                                                    "Allow USB accessory",
+                                                    Icons.Outlined.Usb,
+                                                    {
+                                                        if (accessory != null) {
+                                                            val result = PendingIntent.getBroadcast(this@MainActivity, 8,
+                                                                Intent("com.asdk.voxtether.ACCESSORY_PERMISSION").setPackage(packageName),
+                                                                PendingIntent.FLAG_IMMUTABLE)
+                                                            getSystemService(UsbManager::class.java).requestPermission(accessory, result)
+                                                        }
+                                                    },
+                                                    Modifier.fillMaxWidth(),
+                                                )
+                                                1 -> ActionButton(
+                                                    "USB troubleshooting",
+                                                    Icons.AutoMirrored.Outlined.HelpOutline,
+                                                    { showUsbHelp = true },
+                                                    Modifier.fillMaxWidth(),
+                                                    ButtonDefaults.textButtonColors(contentColor = scheme.onSurfaceVariant),
+                                                )
+                                                2 -> Column(
+                                                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                ) {
                                                     Text("Use USB tethering if this computer doesn’t have ADB.",
                                                         color = scheme.onSurfaceVariant, style = typography.labelLarge,
                                                         textAlign = TextAlign.Center)
@@ -557,98 +689,38 @@ class MainActivity : ComponentActivity() {
                                                     ActionButton("Open USB settings", Icons.Outlined.Usb, { openTethering() },
                                                         Modifier.fillMaxWidth())
                                                 }
+                                                else -> ActionButton("Open USB settings", Icons.Outlined.Usb, { openTethering() },
+                                                    Modifier.fillMaxWidth())
                                             }
-                                        } else {
-                                            ActionButton("Open USB settings", Icons.Outlined.Usb, { openTethering() },
-                                                Modifier.fillMaxWidth())
                                         }
                                     }
-                                    Surface(shape = RoundedCornerShape(100.dp), color = scheme.surface, border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                                        Row(Modifier.padding(7.dp).animateContentSize(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically) {
-                                            Box(
-                                                modifier = if (armed) Modifier else Modifier.weight(0.8f),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                AnimatedContent(
-                                                    targetState = armed to selected,
-                                                    transitionSpec = {
-                                                        (fadeIn(tween(180)) + scaleIn(
-                                                            initialScale = 0.88f,
-                                                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                                                        )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.88f))
-                                                            .using(SizeTransform(clip = false))
-                                                    },
-                                                    label = "dockTransport",
-                                                ) { (isArmed, modeLabel) ->
-                                                    val transport = if (modeLabel == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
-                                                    if (isArmed) {
-                                                        val iconInteraction = remember { MutableInteractionSource() }
-                                                        val iconPressed by iconInteraction.collectIsPressedAsState()
-                                                        val iconScale by animateFloatAsState(
-                                                            targetValue = if (iconPressed) 0.84f else 1f,
-                                                            animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                                                            label = "dockTransportIconScale",
-                                                        )
-                                                        Icon(
-                                                            transport,
-                                                            modeLabel,
-                                                            Modifier
-                                                                .graphicsLayer {
-                                                                    scaleX = iconScale
-                                                                    scaleY = iconScale
-                                                                }
-                                                                .clickable(
-                                                                    interactionSource = iconInteraction,
-                                                                    indication = null,
-                                                                    onClick = {},
-                                                                )
-                                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                        )
-                                                    } else {
-                                                        ActionButton(modeLabel, transport, { menu = true }, Modifier.fillMaxWidth())
-                                                    }
+                                    HostingDock(
+                                        armed = armed,
+                                        selected = selected,
+                                        denied = denied,
+                                        hasPairedPeers = hasPairedPeers,
+                                        onOpenTransportMenu = { menu = true },
+                                        onPrimaryClick = {
+                                            scanMessage = ""
+                                            when {
+                                                armed -> {
+                                                    autoHostAttempted = true
+                                                    qrFlow = false
+                                                    openScannerAfterPermissions = false
+                                                    pendingQr = null
+                                                    pendingQrRaw = null
+                                                    showUsbHelp = false
+                                                    command(HostService.STOP)
+                                                }
+                                                denied -> if (openScannerAfterPermissions) requestScan() else requestHosting(selected)
+                                                selected == "Wi-Fi" && !hasPairedPeers -> requestScan()
+                                                else -> {
+                                                    qrFlow = false
+                                                    requestHosting(selected)
                                                 }
                                             }
-                                            ActionButton(
-                                                when {
-                                                    armed -> "Stop hosting"
-                                                    denied -> "Allow access"
-                                                    selected == "Wi-Fi" && !hasPairedPeers -> "Scan PC QR code"
-                                                    else -> "Start hosting"
-                                                },
-                                                when {
-                                                    armed -> Icons.Outlined.Stop
-                                                    denied -> Icons.Outlined.LockOpen
-                                                    selected == "Wi-Fi" && !hasPairedPeers -> Icons.Outlined.QrCodeScanner
-                                                    else -> Icons.Outlined.Mic
-                                                },
-                                                {
-                                                    scanMessage = ""
-                                                    when {
-                                                        armed -> {
-                                                            autoHostAttempted = true
-                                                            qrFlow = false
-                                                            openScannerAfterPermissions = false
-                                                            pendingQr = null
-                                                            pendingQrRaw = null
-                                                            showUsbHelp = false
-                                                            command(HostService.STOP)
-                                                        }
-                                                        denied -> if (openScannerAfterPermissions) requestScan() else requestHosting(selected)
-                                                        selected == "Wi-Fi" && !hasPairedPeers -> requestScan()
-                                                        else -> {
-                                                            qrFlow = false
-                                                            requestHosting(selected)
-                                                        }
-                                                    }
-                                                },
-                                                Modifier.weight(1.2f), ButtonDefaults.buttonColors(),
-                                            )
-                                        }
-                                    }
+                                        },
+                                    )
                                 }
                             }
                             Row(Modifier.fillMaxWidth().height(AppBarHeight).zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -872,6 +944,173 @@ private fun formatSummary(format: JSONObject) =
     "${format.optInt("rate")} Hz · ${format.optString("sample")} PCM · ${format.optInt("channels")} ch"
 
 @Composable
+private fun HostingDock(
+    armed: Boolean,
+    selected: String,
+    denied: Boolean,
+    hasPairedPeers: Boolean,
+    onOpenTransportMenu: () -> Unit,
+    onPrimaryClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val armedMorph by animateFloatAsState(
+        targetValue = if (armed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+        label = "dockArmedMorph",
+    )
+    val labelReveal = (1f - armedMorph * 1.65f).coerceIn(0f, 1f)
+    val transportIcon = if (selected == "USB") Icons.Outlined.Usb else Icons.Outlined.Wifi
+    val leftInteraction = remember { MutableInteractionSource() }
+    val leftPressed by leftInteraction.collectIsPressedAsState()
+    val leftScale by animateFloatAsState(
+        targetValue = if (leftPressed && !armed) 0.95f else 1f,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "dockTransportScale",
+    )
+    val leftCorner by animateDpAsState(
+        targetValue = if (leftPressed && !armed) 16.dp else 24.dp,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "dockTransportCorner",
+    )
+    val leftBg by animateColorAsState(
+        targetValue = if (armed) scheme.surfaceVariant.copy(alpha = 0.55f) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "dockTransportBg",
+    )
+    val leftFg by animateColorAsState(
+        targetValue = if (armed) scheme.onSurface else scheme.primary,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "dockTransportFg",
+    )
+    val primaryLabel = when {
+        armed -> "Stop hosting"
+        denied -> "Allow access"
+        selected == "Wi-Fi" && !hasPairedPeers -> "Scan PC QR code"
+        else -> "Start hosting"
+    }
+    val primaryIcon = when {
+        armed -> Icons.Outlined.Stop
+        denied -> Icons.Outlined.LockOpen
+        selected == "Wi-Fi" && !hasPairedPeers -> Icons.Outlined.QrCodeScanner
+        else -> Icons.Outlined.Mic
+    }
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = scheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+    ) {
+        Layout(
+            modifier = Modifier.fillMaxWidth().padding(7.dp),
+            content = {
+                Surface(
+                    onClick = onOpenTransportMenu,
+                    enabled = !armed,
+                    interactionSource = leftInteraction,
+                    shape = RoundedCornerShape(leftCorner),
+                    color = leftBg,
+                    contentColor = leftFg,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .graphicsLayer {
+                            scaleX = leftScale
+                            scaleY = leftScale
+                        },
+                ) {
+                    Row(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = (12.dp * labelReveal).coerceAtLeast(0.dp)),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = transportIcon,
+                            transitionSpec = {
+                                (fadeIn(tween(180)) + scaleIn(
+                                    initialScale = 0.78f,
+                                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                                )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.78f))
+                                    .using(SizeTransform(clip = false))
+                            },
+                            contentAlignment = Alignment.Center,
+                            label = "dockTransportIcon",
+                        ) { icon ->
+                            Icon(icon, if (armed) selected else null, Modifier.size(20.dp))
+                        }
+                        if (labelReveal > 0.01f) {
+                            Layout(
+                                modifier = Modifier
+                                    .clipToBounds()
+                                    .graphicsLayer { alpha = labelReveal },
+                                content = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Spacer(Modifier.width(8.dp))
+                                        AnimatedContent(
+                                            targetState = selected,
+                                            transitionSpec = {
+                                                (fadeIn(tween(180)) + slideInVertically { it / 4 })
+                                                    .togetherWith(fadeOut(tween(120)) + slideOutVertically { -it / 4 })
+                                                    .using(SizeTransform(clip = false))
+                                            },
+                                            contentAlignment = Alignment.Center,
+                                            label = "dockTransportLabel",
+                                        ) { modeLabel ->
+                                            Text(
+                                                modeLabel,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                },
+                            ) { measurables, constraints ->
+                                val placeable = measurables.first().measure(constraints.copy(minWidth = 0))
+                                val width = (placeable.width * labelReveal).roundToInt()
+                                layout(width, placeable.height) {
+                                    placeable.placeRelative(0, 0)
+                                }
+                            }
+                        }
+                    }
+                }
+                ActionButton(
+                    primaryLabel,
+                    primaryIcon,
+                    onPrimaryClick,
+                    Modifier.fillMaxWidth(),
+                    ButtonDefaults.buttonColors(),
+                )
+            },
+        ) { measurables, constraints ->
+            val totalWidth = constraints.maxWidth
+            val gapPx = 8.dp.roundToPx()
+            val compactLeftPx = 48.dp.roundToPx().coerceAtMost(totalWidth)
+            val expandedLeftPx = ((totalWidth - gapPx).coerceAtLeast(0) * 0.4f).roundToInt()
+            val minLeftPx = (compactLeftPx - 2.dp.roundToPx()).coerceAtLeast(0)
+            val maxLeftPx = maxOf(minLeftPx, (totalWidth - gapPx - compactLeftPx).coerceAtLeast(minLeftPx))
+            val leftWidthPx = (expandedLeftPx + (compactLeftPx - expandedLeftPx) * armedMorph)
+                .roundToInt()
+                .coerceIn(minLeftPx, maxLeftPx)
+            val rightWidthPx = (totalWidth - gapPx - leftWidthPx).coerceAtLeast(0)
+            val minH = 48.dp.roundToPx()
+            val leftPlaceable = measurables[0].measure(
+                Constraints(minWidth = leftWidthPx, maxWidth = leftWidthPx, minHeight = minH, maxHeight = constraints.maxHeight),
+            )
+            val rightPlaceable = measurables[1].measure(
+                Constraints(minWidth = rightWidthPx, maxWidth = rightWidthPx, minHeight = minH, maxHeight = constraints.maxHeight),
+            )
+            val height = maxOf(leftPlaceable.height, rightPlaceable.height)
+            layout(totalWidth, height) {
+                leftPlaceable.placeRelative(0, (height - leftPlaceable.height) / 2)
+                rightPlaceable.placeRelative(leftWidthPx + gapPx, (height - rightPlaceable.height) / 2)
+            }
+        }
+    }
+}
+
+@Composable
 private fun MuteButton(
     muted: Boolean,
     onToggle: () -> Unit,
@@ -880,17 +1119,36 @@ private fun MuteButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
         label = "muteScale",
     )
+    val cornerRadius by animateDpAsState(
+        targetValue = when {
+            pressed -> 14.dp
+            muted -> 16.dp
+            else -> 24.dp
+        },
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "muteCorner",
+    )
     val colors = MaterialTheme.colorScheme
+    val containerColor by animateColorAsState(
+        targetValue = if (muted) colors.errorContainer else colors.secondaryContainer,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "muteBg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (muted) colors.onErrorContainer else colors.onSecondaryContainer,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "muteFg",
+    )
     Surface(
         onClick = onToggle,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(100.dp),
-        color = if (muted) colors.errorContainer else colors.secondaryContainer,
-        contentColor = if (muted) colors.onErrorContainer else colors.onSecondaryContainer,
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
         modifier = modifier
             .heightIn(min = 48.dp)
             .graphicsLayer {
@@ -906,15 +1164,45 @@ private fun MuteButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, null, Modifier.size(18.dp))
+            AnimatedContent(
+                targetState = muted,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(
+                        initialScale = 0.78f,
+                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                    )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.78f))
+                        .using(SizeTransform(clip = false))
+                },
+                contentAlignment = Alignment.Center,
+                label = "muteIcon",
+            ) { isMuted ->
+                Icon(if (isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic, null, Modifier.size(18.dp))
+            }
             Spacer(Modifier.width(8.dp))
-            Text(
-                if (muted) "Muted · Tap to unmute" else "Tap to mute",
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
+            AnimatedContent(
+                targetState = muted,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                    )).togetherWith(fadeOut(tween(130)) + scaleOut(targetScale = 0.94f))
+                        .using(
+                            SizeTransform(clip = false) { _, _ ->
+                                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                            },
+                        )
+                },
+                contentAlignment = Alignment.Center,
+                label = "muteLabel",
+            ) { isMuted ->
+                Text(
+                    if (isMuted) "Muted · Tap to unmute" else "Tap to mute",
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -930,9 +1218,25 @@ private fun ActionButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
+        targetValue = if (pressed) 0.95f else 1f,
         animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
         label = "actionButtonScale",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 16.dp else 24.dp,
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+        label = "actionButtonCorner",
+    )
+    val colorSpec = remember { tween<Color>(220) }
+    val containerColor by animateColorAsState(colors.containerColor, colorSpec, label = "actionBtnBg")
+    val contentColor by animateColorAsState(colors.contentColor, colorSpec, label = "actionBtnFg")
+    val disabledContainerColor by animateColorAsState(colors.disabledContainerColor, colorSpec, label = "actionBtnDisBg")
+    val disabledContentColor by animateColorAsState(colors.disabledContentColor, colorSpec, label = "actionBtnDisFg")
+    val animatedColors = ButtonDefaults.buttonColors(
+        containerColor = containerColor,
+        contentColor = contentColor,
+        disabledContainerColor = disabledContainerColor,
+        disabledContentColor = disabledContentColor,
     )
     Button(
         onClick = onClick,
@@ -942,25 +1246,56 @@ private fun ActionButton(
                 scaleX = scale
                 scaleY = scale
             },
-        colors = colors,
+        shape = RoundedCornerShape(cornerRadius),
+        colors = animatedColors,
         interactionSource = interactionSource,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
     ) {
-        AnimatedContent(
-            targetState = label to icon,
-            transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(
-                    initialScale = 0.92f,
-                    animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
-                )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.92f))
-                    .using(SizeTransform(clip = false))
-            },
-            label = "actionButtonContent",
-        ) { (currentLabel, currentIcon) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.animateContentSize(
+                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            AnimatedContent(
+                targetState = icon,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + scaleIn(
+                        initialScale = 0.78f,
+                        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
+                    )).togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.78f))
+                        .using(SizeTransform(clip = false))
+                },
+                contentAlignment = Alignment.Center,
+                label = "actionButtonIcon",
+            ) { currentIcon ->
                 Icon(currentIcon, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(currentLabel, textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.width(8.dp))
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                    )).togetherWith(fadeOut(tween(130)) + scaleOut(targetScale = 0.94f))
+                        .using(
+                            SizeTransform(clip = false) { _, _ ->
+                                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                            },
+                        )
+                },
+                contentAlignment = Alignment.Center,
+                label = "actionButtonLabel",
+            ) { currentLabel ->
+                Text(
+                    currentLabel,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

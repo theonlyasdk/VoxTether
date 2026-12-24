@@ -2,8 +2,8 @@ package com.asdk.voxtether
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 
 private class Page(val name: String) {
     val offset = Animatable(if (name.isEmpty()) 0f else 1f)
+    var exiting by mutableStateOf(false)
 }
 
 @Composable
@@ -29,32 +30,38 @@ internal fun PageStack(
     val pages = remember { mutableStateListOf(Page("")) }
     val current = pages.last()
     val scope = rememberCoroutineScope()
-    var moving by remember { mutableStateOf(false) }
-    val easing = remember { CubicBezierEasing(0.22f, 0.8f, 0.25f, 1f) }
+    val settleSpec = remember {
+        spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f)
+    }
 
-    fun finishBack() {
-        moving = true
+    fun finishBack(target: Page) {
+        if (target.exiting || pages.size <= 1 || pages.last() !== target) return
+        target.exiting = true
         scope.launch {
-            val duration = (260 * (1f - current.offset.value)).toInt().coerceAtLeast(1)
-            current.offset.animateTo(1f, tween(duration, easing = easing))
-            pages.remove(current)
-            moving = false
+            try {
+                target.offset.animateTo(1f, settleSpec)
+                pages.remove(target)
+            } catch (cancelled: CancellationException) {
+                target.exiting = false
+                throw cancelled
+            }
         }
     }
 
-    PredictiveBackHandler(enabled = pages.size > 1) { events ->
-        if (moving || pages.last() !== current) {
+    PredictiveBackHandler(enabled = pages.size > 1 && !current.exiting) { events ->
+        val target = pages.last()
+        if (target.name.isEmpty() || target.exiting) {
             events.collect {}
             return@PredictiveBackHandler
         }
-        moving = true
         try {
-            events.collect { current.offset.snapTo(it.progress.coerceIn(0f, 1f)) }
-            finishBack()
+            events.collect { target.offset.snapTo(it.progress.coerceIn(0f, 1f)) }
+            finishBack(target)
         } catch (cancelled: CancellationException) {
-            scope.launch {
-                current.offset.animateTo(0f, tween(180, easing = easing))
-                moving = false
+            if (!target.exiting && pages.contains(target)) {
+                scope.launch {
+                    target.offset.animateTo(0f, settleSpec)
+                }
             }
             throw cancelled
         }
@@ -66,10 +73,8 @@ internal fun PageStack(
                 val above = pages.getOrNull(index + 1)
                 val visible = above == null
                 LaunchedEffect(page) {
-                    if (page.name.isNotEmpty()) {
-                        moving = true
-                        page.offset.animateTo(0f, tween(320, easing = easing))
-                        moving = false
+                    if (page.name.isNotEmpty() && !page.exiting) {
+                        page.offset.animateTo(0f, settleSpec)
                     }
                 }
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -83,9 +88,9 @@ internal fun PageStack(
                     }
                     .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})) {
                     content(page.name, { name ->
-                        if (visible && !moving) pages.add(Page(name))
+                        if (visible && !page.exiting) pages.add(Page(name))
                     }, {
-                        if (visible && !moving && pages.size > 1) finishBack()
+                        if (visible && !page.exiting && pages.size > 1) finishBack(page)
                     })
                 }
             }

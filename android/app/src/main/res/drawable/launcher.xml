@@ -3,9 +3,9 @@
         <shape android:shape="rectangle"><solid android:color="#09251E" /></shape>
     </background>
     <foreground>
-        <inset android:drawable="@drawable/waveform" android:inset="20%" />
+        <inset android:drawable="@drawable/waveform" android:inset="28%" />
     </foreground>
     <monochrome>
-        <inset android:drawable="@drawable/waveform" android:inset="20%" />
+        <inset android:drawable="@drawable/waveform_monochrome" android:inset="28%" />
     </monochrome>
 </adaptive-icon>

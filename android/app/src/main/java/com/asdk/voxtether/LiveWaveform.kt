@@ -26,9 +26,6 @@ import kotlin.math.sin
 internal fun LiveWaveform(style: String) {
     val history = HostService.waveform.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
-    val tint = remember(colors) {
-        Brush.horizontalGradient(listOf(colors.tertiary, colors.primary, colors.tertiary))
-    }
     var reduceMotion by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val scale = coroutineContext[MotionDurationScale]
@@ -38,7 +35,9 @@ internal fun LiveWaveform(style: String) {
         derivedStateOf {
             val samples = history.value
             var maximum = 0f
-            for (index in samples.size - 6 until samples.size) maximum = maxOf(maximum, samples[index])
+            for (index in (samples.size - 6).coerceAtLeast(0) until samples.size) {
+                maximum = maxOf(maximum, samples[index])
+            }
             if (maximum > 0f) (20 * log10(maximum)).roundToInt().toString() else "−∞"
         }
     }
@@ -72,6 +71,7 @@ internal fun WaveformCanvas(
     val tint = remember(colors) {
         Brush.horizontalGradient(listOf(colors.tertiary, colors.primary, colors.tertiary))
     }
+    val ribbonPath = remember { Path() }
     Canvas(modifier) {
         if (samples.isEmpty()) return@Canvas
         val step = size.width / samples.size
@@ -83,17 +83,17 @@ internal fun WaveformCanvas(
             level * mid * .88f * t * t * (3f - 2f * t)
         }
         if (ribbon) {
-            val path = Path()
-            for (sign in listOf(-1, 1)) {
-                path.moveTo(step / 2, mid)
+            ribbonPath.reset()
+            for (sign in -1..1 step 2) {
+                ribbonPath.moveTo(step / 2, mid)
                 for (i in 1..heights.lastIndex) {
                     val x = step * i
                     val y = mid + sign * heights[i]
-                    path.cubicTo(x, mid + sign * heights[i - 1], x, y, x + step / 2, y)
+                    ribbonPath.cubicTo(x, mid + sign * heights[i - 1], x, y, x + step / 2, y)
                 }
             }
-            drawPath(path, tint, alpha = .16f)
-            drawPath(path, tint, style = Stroke(1.6.dp.toPx()))
+            drawPath(ribbonPath, tint, alpha = .16f)
+            drawPath(ribbonPath, tint, style = Stroke(1.6.dp.toPx()))
         } else heights.forEachIndexed { index, height ->
             val x = step * (index + .5f)
             val opacity = .48f + .52f * index / samples.lastIndex

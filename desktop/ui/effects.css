@@ -77,7 +77,7 @@
 #page-effects .fx-edit { flex: 1; justify-content: start; text-align: left; gap: 8px; min-height: 32px; padding-inline: 10px 4px; }
 .fx-edit strong { font-weight: 610; font-size: 14px; }
 .fx-edit span { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fx-edit .icon { color: var(--muted); }
+.fx-edit .icon { color: var(--muted); transition: transform var(--motion); }
 .fx-row.selected .fx-edit .icon { transform: rotate(180deg); }
 .fx-row[data-enabled="true"] .fx-edit strong { color: var(--accent); }
 #page-effects[data-bypass="true"] .fx-edit strong { color: var(--muted); }
