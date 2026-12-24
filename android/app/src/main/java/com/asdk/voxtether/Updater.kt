@@ -134,6 +134,24 @@ private fun openHttpsFollowingRedirects(
     error("Too many redirects while fetching update")
 }
 
+internal fun Context.protocolVersion(): Int =
+    runCatching {
+        assets.open("protocol_version.txt").bufferedReader().use { it.readText().trim().toInt() }
+    }.getOrDefault(1).coerceAtLeast(1)
+
+private fun extractAssetVersion(assetName: String): String? {
+    val stem = assetName.replace(Regex("""\.apk$""", RegexOption.IGNORE_CASE), "")
+    for (part in stem.split('_')) {
+        val candidate = part.trimStart('v', 'V')
+        val core = candidate.substringBefore('-')
+        val nums = core.split('.')
+        if (nums.size == 3 && nums.all { it.isNotEmpty() && it.all(Char::isDigit) }) {
+            return candidate
+        }
+    }
+    return null
+}
+
 internal suspend fun checkLatestRelease(currentVersion: String): ReleaseUpdate? =
     withContext(Dispatchers.IO) {
         val conn = openHttpsFollowingRedirects(
@@ -149,7 +167,7 @@ internal suspend fun checkLatestRelease(currentVersion: String): ReleaseUpdate? 
             val json = JSONObject(payload)
             val tag = json.optString("tag_name").trim()
             val remoteVersion = tag.trimStart('v', 'V')
-            if (remoteVersion.isEmpty() || compareSemver(remoteVersion, currentVersion) <= 0) {
+            if (remoteVersion.isEmpty()) {
                 return@withContext null
             }
             val assets = json.optJSONArray("assets") ?: return@withContext null
@@ -168,10 +186,14 @@ internal suspend fun checkLatestRelease(currentVersion: String): ReleaseUpdate? 
                 }
             }
             val chosen = best ?: return@withContext null
+            val effectiveVersion = extractAssetVersion(chosen.optString("name")) ?: remoteVersion
+            if (compareSemver(effectiveVersion, currentVersion) <= 0) {
+                return@withContext null
+            }
             val downloadUrl = chosen.optString("browser_download_url")
             if (!downloadUrl.startsWith("https://")) return@withContext null
             ReleaseUpdate(
-                version = remoteVersion,
+                version = effectiveVersion,
                 assetName = chosen.optString("name"),
                 downloadUrl = downloadUrl,
                 sizeBytes = chosen.optLong("size", -1L),

@@ -856,9 +856,11 @@ impl App {
             name: established.auth_name.clone(),
             service: established.auth_service.clone(),
             app_version: established.auth_version.clone(),
+            protocol_version: established.auth_protocol_version,
         };
         let peer_version = established.auth_version.clone();
-        let version_mismatch = peer_version.as_deref() != Some(crate::updater::APP_VERSION);
+        let version_mismatch =
+            is_version_mismatch(peer_version.as_deref(), established.auth_protocol_version);
         let Ok((peer_name, _)) =
             self.persist_authenticated(established.endpoint, usb, name, &mut credential, auth)
         else {
@@ -971,6 +973,7 @@ impl App {
                 auth_name: auth.name,
                 auth_service: auth.service,
                 auth_version: auth.app_version,
+                auth_protocol_version: auth.protocol_version,
                 _forward: forward,
                 #[cfg(target_os = "macos")]
                 _relay: relay,
@@ -1062,12 +1065,14 @@ impl App {
             stream,
             endpoint,
             auth_version,
+            auth_protocol_version,
             _forward,
             #[cfg(target_os = "macos")]
             _relay,
             ..
         } = established;
-        let version_mismatch = auth_version.as_deref() != Some(crate::updater::APP_VERSION);
+        let version_mismatch =
+            is_version_mismatch(auth_version.as_deref(), auth_protocol_version);
         let result = self
             .stream(stream, endpoint, peer_name.clone(), usb, auth_version, version_mismatch)
             .await;
@@ -1139,6 +1144,7 @@ impl App {
                             name: established.auth_name.clone(),
                             service: established.auth_service.clone(),
                             app_version: established.auth_version.clone(),
+                            protocol_version: established.auth_protocol_version,
                         };
                         let peer_name = match self.persist_authenticated(
                             endpoint,
@@ -1157,13 +1163,14 @@ impl App {
                         let Established {
                             stream,
                             auth_version,
+                            auth_protocol_version,
                             _forward,
                             #[cfg(target_os = "macos")]
                             _relay,
                             ..
                         } = established;
                         let version_mismatch =
-                            auth_version.as_deref() != Some(crate::updater::APP_VERSION);
+                            is_version_mismatch(auth_version.as_deref(), auth_protocol_version);
                         let stream_result = self
                             .stream(stream, endpoint, peer_name, usb, auth_version, version_mismatch)
                             .await;
@@ -1716,6 +1723,16 @@ enum DialError {
     Transport(anyhow::Error),
 }
 
+fn is_version_mismatch(
+    peer_app_version: Option<&str>,
+    peer_protocol_version: Option<u32>,
+) -> bool {
+    match peer_protocol_version {
+        Some(version) => version != protocol::PROTOCOL_VERSION,
+        None => peer_app_version != Some(crate::updater::APP_VERSION),
+    }
+}
+
 struct Established {
     stream: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
     endpoint: SocketAddr,
@@ -1723,6 +1740,7 @@ struct Established {
     auth_name: Option<String>,
     auth_service: Option<String>,
     auth_version: Option<String>,
+    auth_protocol_version: Option<u32>,
     _forward: Option<crate::pairing::Forward>,
     #[cfg(target_os = "macos")]
     _relay: Option<crate::accessory_mac::Relay>,

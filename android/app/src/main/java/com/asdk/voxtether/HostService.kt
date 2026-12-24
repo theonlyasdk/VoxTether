@@ -352,8 +352,14 @@ class HostService : Service() {
         check(id.matches(Regex("[a-f0-9]{32}")))
         val label = auth.optString("name").take(80).ifBlank { "Desktop" }
         val localVersion = appVersionName()
+        val localProtocolVersion = protocolVersion()
         val peerAppVersion = auth.optString("app_version").trim().take(32)
-        val versionMismatch = peerAppVersion != localVersion
+        val peerProtocolVersion = auth.optInt("protocol_version", 0)
+        val versionMismatch = if (peerProtocolVersion > 0) {
+            peerProtocolVersion != localProtocolVersion
+        } else {
+            peerAppVersion != localVersion
+        }
         val supplied = Base64.decode(auth.optString("proof"), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val existing = peers.getString(id, null)?.let { Base64.decode(it, Base64.URL_SAFE) }
         var nextSecret = secret
@@ -384,7 +390,8 @@ class HostService : Service() {
                     .put("token", encode(token))
                     .put("name", deviceLabel())
                     .put("service", serviceIdentity())
-                    .put("app_version", localVersion),
+                    .put("app_version", localVersion)
+                    .put("protocol_version", localProtocolVersion),
             )
         } else {
             if (existing == null || !MessageDigest.isEqual(existing, supplied)) {
@@ -396,7 +403,8 @@ class HostService : Service() {
                     .put("accepted", true)
                     .put("name", deviceLabel())
                     .put("service", serviceIdentity())
-                    .put("app_version", localVersion),
+                    .put("app_version", localVersion)
+                    .put("protocol_version", localProtocolVersion),
             )
         }
         if (disconnectRequested.compareAndSet(true, false) || !running) {

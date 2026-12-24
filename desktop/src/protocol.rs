@@ -20,6 +20,19 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 
 pub const PORT: u16 = 41873;
 pub const SERVICE: &str = "_voxtether._tcp.local.";
+pub const PROTOCOL_VERSION: u32 = {
+    let bytes = env!("VOXTETHER_PROTOCOL_VERSION").as_bytes();
+    let mut value = 0u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b >= b'0' && b <= b'9' {
+            value = value * 10 + (b - b'0') as u32;
+        }
+        i += 1;
+    }
+    if value == 0 { 1 } else { value }
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +119,7 @@ pub struct AuthInfo {
     pub name: Option<String>,
     pub service: Option<String>,
     pub app_version: Option<String>,
+    pub protocol_version: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -298,6 +312,7 @@ pub async fn authenticate(
         stream,
         json!({
             "version": 1,
+            "protocol_version": PROTOCOL_VERSION,
             "app_version": crate::updater::APP_VERSION,
             "id": id,
             "name": name,
@@ -332,6 +347,11 @@ pub async fn authenticate(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| value.chars().take(32).collect());
+        let peer_protocol_version = response
+            .get("protocol_version")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| value > 0);
         if pair {
             let token = response
                 .get("token")
@@ -346,6 +366,7 @@ pub async fn authenticate(
                 name: peer_name,
                 service: peer_service,
                 app_version: peer_version,
+                protocol_version: peer_protocol_version,
             });
         }
         if response.get("accepted").and_then(Value::as_bool) == Some(true) {
@@ -354,6 +375,7 @@ pub async fn authenticate(
                 name: peer_name,
                 service: peer_service,
                 app_version: peer_version,
+                protocol_version: peer_protocol_version,
             });
         }
     }

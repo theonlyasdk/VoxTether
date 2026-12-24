@@ -164,6 +164,33 @@ fn http_client(timeout: Duration) -> Result<reqwest::Client> {
         .build()?)
 }
 
+fn extract_asset_version(asset_name: &str) -> Option<String> {
+    let lower = asset_name.to_ascii_lowercase();
+    let trimmed = [".exe", ".msi", ".zip", ".dmg", ".appimage", ".deb", ".rpm"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext).map(|s| &asset_name[..s.len()]))
+        .unwrap_or(asset_name);
+    for part in trimmed.split('_') {
+        let candidate = part.trim_start_matches(['v', 'V']);
+        let core = candidate.split('-').next().unwrap_or("");
+        let mut nums = core.split('.');
+        let valid = nums
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            && nums
+                .next()
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            && nums
+                .next()
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            && nums.next().is_none();
+        if valid {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
 pub async fn check_latest_release() -> Result<Option<UpdateInfo>> {
     let client = http_client(Duration::from_secs(15))?;
     let response = client
@@ -179,14 +206,22 @@ pub async fn check_latest_release() -> Result<Option<UpdateInfo>> {
     );
     let release: GithubRelease = response.json().await.context("Invalid release metadata")?;
     let remote_version = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
-    if remote_version.is_empty() || compare_semver(&remote_version, APP_VERSION) != Ordering::Greater {
+    if remote_version.is_empty() {
         return Ok(None);
     }
-    if let Some((asset, kind)) = select_asset(&release.assets)
+    let selected = select_asset(&release.assets);
+    let effective_version = selected
+        .as_ref()
+        .and_then(|(asset, _)| extract_asset_version(&asset.name))
+        .unwrap_or_else(|| remote_version.clone());
+    if compare_semver(&effective_version, APP_VERSION) != Ordering::Greater {
+        return Ok(None);
+    }
+    if let Some((asset, kind)) = selected
         && asset.browser_download_url.starts_with("https://")
     {
         return Ok(Some(UpdateInfo {
-            version: remote_version,
+            version: effective_version,
             notes: release.body.trim().to_string(),
             asset_name: asset.name.clone(),
             download_url: asset.browser_download_url.clone(),
@@ -197,7 +232,7 @@ pub async fn check_latest_release() -> Result<Option<UpdateInfo>> {
     }
     if release.html_url.starts_with("https://") {
         return Ok(Some(UpdateInfo {
-            version: remote_version,
+            version: effective_version,
             notes: release.body.trim().to_string(),
             asset_name: String::new(),
             download_url: String::new(),
